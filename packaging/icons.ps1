@@ -11,7 +11,7 @@ $shape.AddArc(120,4,132,132,270,90)
 $shape.AddArc(120,120,132,132,0,90)
 $shape.AddArc(4,120,132,132,90,90)
 $shape.CloseFigure()
-$brush = New-Object Drawing.Drawing2D.LinearGradientBrush ([Drawing.Point]::new(40,0)),([Drawing.Point]::new(185,256)),([Drawing.Color]::FromArgb(36,130,111)),([Drawing.Color]::FromArgb(14,79,69))
+$brush = New-Object Drawing.Drawing2D.LinearGradientBrush ([Drawing.Point]::new(40,0)),([Drawing.Point]::new(185,256)),([Drawing.Color]::FromArgb(85,113,101)),([Drawing.Color]::FromArgb(49,72,64))
 $g.FillPath($brush,$shape)
 $pen = New-Object Drawing.Pen ([Drawing.Color]::White),17
 $pen.StartCap = $pen.EndCap = 'Round'

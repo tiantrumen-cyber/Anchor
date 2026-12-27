@@ -219,6 +219,9 @@ fn markdown(board: &Board) -> String {
         for s in &t.steps {
             line(&format!("- {}", mark(s.done)), &s.text);
             line("  说明：", &s.detail);
+            if let Some(allowed) = s.delegate {
+                line("  可交给 AI：", if allowed { "是" } else { "否" });
+            }
         }
         for later in &t.later {
             line("- 稍后：", later)
@@ -316,6 +319,15 @@ fn parse(text: &str) -> Result<Board, String> {
                 text,
                 done,
                 detail: field!("  说明："),
+                delegate: if starts!("  可交给 AI：") {
+                    Some(match field!("  可交给 AI：").trim() {
+                        "是" => true,
+                        "否" => false,
+                        _ => return Err("可交给 AI 须填写是或否".into()),
+                    })
+                } else {
+                    None
+                },
             });
         }
         while starts!("- 稍后：") {
@@ -353,6 +365,8 @@ mod tests {
         b.tasks[0].why = "第一行\r\n## 第二行\n\n".into();
         b.memory = " 前后空格  ".into();
         b.tasks[0].steps[0].done = true;
+        b.tasks[0].steps[1].delegate = Some(false);
+        b.tasks[0].steps[2].delegate = Some(true);
         assert_eq!(parse(&markdown(&b).replace('\n', "\r\n")).unwrap(), b);
         let mut bad = b.clone();
         bad.tasks[0].id = bad.tasks[1].id;

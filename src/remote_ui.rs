@@ -1,4 +1,5 @@
 //! SSH jobs stay off the frame thread. Only explicitly added aliases are polled.
+use crate::theme::{INK, RUST, TEAL};
 use crate::{
     Action, Anchor,
     dialogs::{labeled_field, primary, quiet, secondary},
@@ -7,7 +8,7 @@ use crate::{
     remote::{self, Pane},
     services::Update,
 };
-use eframe::egui::{Color32, Context, Ui};
+use eframe::egui::{Context, Ui};
 use std::{
     collections::HashMap,
     sync::mpsc,
@@ -72,7 +73,7 @@ impl Connections {
         }
     }
 }
-const WARN: Color32 = Color32::from_rgb(164, 69, 44);
+
 impl Anchor {
     pub fn pump_remote(&mut self, ctx: &Context) {
         let mut arrivals = vec![];
@@ -144,15 +145,30 @@ impl Anchor {
         true
     }
     pub fn remote_settings(&mut self, ui: &mut Ui) {
-        ui.strong("连接服务器上的 Herdr");
-        ui.label("使用本机已能免交互登录的 SSH 别名。远端需要 Python 3 和 Herdr。");
+        use crate::integrations::{heading, hint, rule};
+        heading(ui, "添加 Herdr 服务器");
+        hint(
+            ui,
+            "使用本机可免交互登录的 SSH 别名。服务器需安装 Python 3 和 Herdr。",
+        );
         let response = labeled_field(ui, "SSH 主机别名", &mut self.remote.alias, "例如 gpu-lab");
+        if response.changed() {
+            self.remote.note.clear();
+        }
         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(eframe::egui::Key::Enter));
-        if primary(ui, "添加并检查连接") || enter {
+        let add = ui
+            .horizontal_wrapped(|ui| {
+                ui.add_space(124.);
+                let add = primary(ui, "添加并检查连接");
+                hint(ui, "仅检查面板信息，不读取终端内容。");
+                add
+            })
+            .inner;
+        if add || enter {
             let alias = self.remote.alias.trim().to_string();
             let mut servers = self.config.servers.clone();
             if !remote::valid_alias(&alias) {
-                self.remote.note = "请只填主机别名，不要输入 ssh 命令、密码或端口。".into();
+                self.remote.note = "别名无效，请勿输入 ssh 命令、密码或端口。".into();
             } else if servers.iter().any(|s| s.eq_ignore_ascii_case(&alias)) {
                 self.remote.note = "这台服务器已添加，可以在下方重新检查。".into();
             } else {
@@ -166,19 +182,30 @@ impl Anchor {
             }
         }
         if !self.remote.note.is_empty() {
-            ui.colored_label(WARN, &self.remote.note);
+            ui.colored_label(RUST, &self.remote.note);
         }
-        ui.add_space(6.);
+        if !self.config.servers.is_empty() {
+            rule(ui);
+            heading(ui, "已添加的服务器");
+            hint(
+                ui,
+                "部署时会备份已有 Skill。移除连接只停止同步，远端文件会保留。",
+            );
+        }
         for alias in self.config.servers.clone() {
-            ui.separator();
             let host = self.remote.hosts.entry(alias.clone()).or_default();
             let mut remove = false;
             ui.push_id(&alias, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(&alias);
+                    ui.label(
+                        eframe::egui::RichText::new(&alias)
+                            .size(16.)
+                            .color(INK)
+                            .strong(),
+                    );
                     if host.command.is_some() {
                         ui.spinner();
-                        ui.weak("连接中…");
+                        hint(ui, "正在等待服务器响应…");
                     } else {
                         if secondary(ui, "检查连接") {
                             host.command = Some(spawn(ui.ctx(), &alias, Job::List));
@@ -189,11 +216,16 @@ impl Anchor {
                         remove = quiet(ui, "移除连接");
                     }
                 });
-                if !host.message.is_empty() {
-                    ui.label(&host.message);
+                if host.command.is_none() && !host.message.is_empty() {
+                    if host.message.starts_with("已连接") || host.message.starts_with("已部署")
+                    {
+                        ui.colored_label(TEAL, &host.message);
+                    } else {
+                        ui.colored_label(RUST, format!("未完成 · {}", host.message));
+                    }
                 }
                 if !host.problem.is_empty() {
-                    ui.colored_label(WARN, &host.problem);
+                    ui.colored_label(RUST, format!("同步失败 · {}", host.problem));
                 }
             });
             if remove {
@@ -213,15 +245,12 @@ impl Anchor {
                 }
             }
         }
-        ui.add_space(10.);
-        ui.separator();
-        ui.strong("首次连接");
-        ui.label("1   在每台服务器上部署一次 Skill，然后新开 Codex 会话。");
-        ui.label("2   打开工作页，展开「Codex 会话」选择面板，再把步骤指令粘贴给它。");
-        ui.label("3   收到回报后，进度会自动更新。最终结果由你验收。");
-        ui.add_space(8.);
-        ui.weak(
-            "检查连接只读取面板信息。部署时会备份已有 Skill，移除连接会停止同步并保留远端文件。",
+        rule(ui);
+        heading(ui, "首次连接后");
+        hint(ui, "在服务器上部署 Skill，再新开 Codex 会话。");
+        hint(
+            ui,
+            "从工作页的「Codex 会话」选择面板，粘贴步骤指令。收到汇报后，由你验收结果。",
         );
     }
     pub fn work_connection(&mut self, ui: &mut Ui, t: &Task) {
@@ -236,52 +265,67 @@ impl Anchor {
             .get(&t.id)
             .is_some_and(|run| run == t.execution.run())
         {
-            ui.colored_label(WARN, "已忽略不匹配的回报。请核对会话和汇报顺序。");
+            ui.colored_label(RUST, "已忽略不匹配的回报。请核对会话和汇报顺序。");
         }
         for alias in &self.config.servers {
             if t.wants_remote(alias)
                 && let Some(h) = self.remote.hosts.get(alias)
                 && !h.problem.is_empty()
             {
-                ui.colored_label(WARN, format!("{alias} · {} 将自动重试。", h.problem));
+                ui.colored_label(RUST, format!("{alias} · {} 将自动重试。", h.problem));
             }
         }
         let mut change = None;
         let mut settings = false;
         eframe::egui::CollapsingHeader::new(format!("Codex 会话    ·    {label}"))
-            .id_salt(("choose",t.id))
-            .show(ui,|ui| {
+            .id_salt(("choose", t.id))
+            .show(ui, |ui| {
                 if busy {
-                    ui.label("本轮只接收同一会话的回报。换绑前请先验收或解除本轮关联。");
+                    ui.label("本轮已绑定会话。验收或解除关联后可切换。");
                     if t.execution.review().is_none() {
-                        let pending = self.remote.hosts.iter().any(|(name,host)|t.wants_remote(name) && host.poll.is_some());
+                        let pending = self
+                            .remote
+                            .hosts
+                            .iter()
+                            .any(|(name, host)| t.wants_remote(name) && host.poll.is_some());
                         if pending {
-                            ui.horizontal(|ui| {ui.spinner();ui.weak("正在同步进度…");});
-                        } else if quiet(ui,"立即同步") {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                crate::integrations::hint(ui, "正在同步进度…");
+                            });
+                        } else if quiet(ui, "立即同步") {
                             self.remote.refresh();
-                            self.last_poll=Instant::now()-Duration::from_secs(6);
+                            self.last_poll = Instant::now() - Duration::from_secs(6);
                             ui.ctx().request_repaint();
                         }
                     }
                 } else {
                     if dest.is_some() {
-                        if secondary(ui,"解除会话绑定") { change=Some(None); }
+                        if secondary(ui, "解除会话绑定") {
+                            change = Some(None);
+                        }
                     } else {
-                        ui.weak("把步骤指令粘贴给一个 Codex。首个有效回报会绑定该会话，也可先指定面板。");
+                        crate::integrations::hint(ui, "首个有效回报会绑定会话，也可先指定面板。");
                     }
                     for alias in &self.config.servers {
-                        let host=self.remote.hosts.entry(alias.clone()).or_default();
-                        if let Some(target)=ui.push_id(alias,|ui| host.choose(ui,alias,dest.as_ref())).inner {
-                            change=Some(Some(target));
+                        let host = self.remote.hosts.entry(alias.clone()).or_default();
+                        if let Some(target) = ui
+                            .push_id(alias, |ui| host.choose(ui, alias, dest.as_ref()))
+                            .inner
+                        {
+                            change = Some(Some(target));
                         }
                     }
-                    ui.collapsing("本机 Herdr",|ui| {
-                        if let Some(pane)=self.herdr.pick_local(ui,dest.as_ref()) {
-                            change=Some(Some(Target{pane,..Default::default()}));
+                    ui.collapsing("本机 Herdr", |ui| {
+                        if let Some(pane) = self.herdr.pick_local(ui, dest.as_ref()) {
+                            change = Some(Some(Target {
+                                pane,
+                                ..Default::default()
+                            }));
                         }
                     });
                 }
-                settings=quiet(ui,"管理远程连接");
+                settings = quiet(ui, "管理远程连接");
             });
         if settings {
             self.act(Action::Settings);
@@ -316,7 +360,7 @@ impl Host {
             }
         });
         if self.panes.is_empty() && !self.message.is_empty() {
-            ui.weak(&self.message);
+            crate::integrations::hint(ui, &self.message);
         }
         eframe::egui::ScrollArea::vertical()
             .id_salt("panes")
@@ -335,7 +379,7 @@ impl Host {
                         pane.workspace, pane.id, pane.agent
                     );
                     let selected = dest.is_some_and(|d| d.server == alias && d.pane == pane.id);
-                    if ui.selectable_label(selected, title).clicked() && !selected {
+                    if crate::theme::choice(ui, selected, title).clicked() && !selected {
                         return Some(Target {
                             server: alias.into(),
                             pane: pane.id.clone(),

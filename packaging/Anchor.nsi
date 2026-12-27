@@ -42,6 +42,7 @@ FunctionEnd
 Section
   SetShellVarContext current
   SetOutPath "$INSTDIR"
+  File /oname=FONT-LICENSE.txt "..\assets\fonts\OFL.txt"
   File /oname=Anchor.exe "${PAYLOAD}"
   File /oname=anchor_report.py "..\plugins\codex\anchor-report\scripts\report.py"
   SetOutPath "$INSTDIR\runtime"
@@ -74,6 +75,7 @@ Section "Uninstall"
     MessageBox MB_OK|MB_ICONEXCLAMATION "Please close Anchor and retry." /SD IDOK
     Abort
   Delete "$INSTDIR\anchor_report.py"
+  Delete "$INSTDIR\FONT-LICENSE.txt"
   Delete "$INSTDIR\runtime\deepseek-harness-sdk-runtime-win-x64.exe"
   Delete "$INSTDIR\runtime\LICENSE"
   Delete "$INSTDIR\runtime\THIRD_PARTY_NOTICES.md"

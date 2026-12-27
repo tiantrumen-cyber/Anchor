@@ -109,6 +109,7 @@ fn parse_task(text: &str) -> Result<Task, String> {
             .into_iter()
             .enumerate()
             .map(|(i, text)| Step {
+                delegate: draft.ai.contains(&(i + 1)).then_some(true),
                 detail: if draft.ai.contains(&(i + 1)) {
                     "可交给 AI · 先核对输入和验收条件".into()
                 } else {
@@ -124,58 +125,108 @@ fn parse_task(text: &str) -> Result<Task, String> {
 }
 pub fn decompose(a: &ChatAdvisor, b: &Board, discussion: &str) -> Result<Task, String> {
     let input = serde_json::json!({"preferences":b.memory,"work":discussion}).to_string();
-    parse_task(&a.request(r#"将用户原话整理成一个可验证的工作阶段。尽量先启动低成本、材料齐全的 AI 步骤，其余按重要性排序。优先找到能回答领导问题的最早汇报节点，不编造已完成进度、数值和可用资源。只输出 JSON 对象。title 是简短工作名，why 是动机和已知进展，next 是第一步，steps 是 2 至 4 条具体动作的字符串数组，ai 是适合独立交给 AI 的步骤序号数组（从 1 开始，可为空），report_at 是做到哪里、能汇报什么的一句话，later 是推迟步骤字符串数组。"#,&input,false)?)
+    parse_task(&a.request(r#"将用户原话整理成一个可验证的工作阶段。尽量先启动低成本、材料齐全的 AI 步骤，其余按重要性排序。优先找到能回答领导问题的最早汇报节点，不编造已完成进度、数值和可用资源。只输出 JSON 对象。title 是简短工作名，why 是动机和已知进展，next 是第一步，steps 是 2 至 4 条具体动作的字符串数组，ai 是已有输入、可独立交给 AI 且产出易检查的步骤序号数组，检查所有步骤，排除需等待上游结果、占用设备或人工批准的动作。该数组从 1 开始，可为空。report_at 是做到哪里、能汇报什么的一句话，later 是推迟步骤字符串数组。"#,&input,false)?)
+}
+pub(crate) fn heading(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(
+        RichText::new(text)
+            .font(FontId::new(18., FontFamily::Name("Bold".into())))
+            .color(crate::theme::INK),
+    );
+}
+pub(crate) fn hint(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).size(14.).color(crate::theme::MUTED));
+}
+pub(crate) fn rule(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.), Sense::hover());
+    ui.painter()
+        .hline(r.x_range(), r.center().y, (1., crate::theme::LINE));
 }
 impl Anchor {
     pub fn codex_setup(&mut self, ui: &mut Ui) {
+        use crate::dialogs::{primary, secondary};
         let dir = self.config.source(self.store.root()).0;
-        if crate::dialogs::secondary(ui, "连接远程 Herdr") {
-            self.act(crate::Action::Settings);
-            self.tab = 3;
-            return;
-        }
         let s = &mut self.bridge;
-        ui.strong("本机 Codex");
-        ui.label("安装 Skill 或配置 MCP 后，新开 Codex 会话，粘贴工作页里的步骤指令。下方绑定用于普通汇报。");
+        heading(ui, "本机 Codex");
+        hint(
+            ui,
+            "安装 Skill 或配置 MCP，任选一种。新开 Codex 会话后，粘贴工作页的步骤指令。",
+        );
+        ui.horizontal_wrapped(|ui|{
+            if let Some(root)=if cfg!(test){Some(self.store.root().join("skills/anchor-report"))}else{skill_path()}{
+                let exists=root.join("SKILL.md").exists();
+                let changed=exists && (fs::read_to_string(root.join("scripts/report.py")).ok().as_deref()!=Some(SCRIPT)||fs::read_to_string(root.join("SKILL.md")).ok().as_deref()!=Some(SKILL));
+                if changed {
+                    if primary(ui,"备份并更新 Codex Skill"){
+                        s.msg=upgrade(&root).unwrap_or_else(|e|format!("更新失败 · {e}"));
+                    }
+                }else if exists{
+                    ui.label(RichText::new("Skill 已安装").size(15.).color(crate::theme::TEAL));
+                }else if primary(ui,"安装 Codex Skill"){
+                    s.msg=install(&root).map(|_|"安装成功。打开新 Codex 会话并粘贴步骤指令。".to_string()).unwrap_or_else(|e|format!("安装失败 · {e}"));
+                }
+            }else{hint(ui,"找不到 Codex 目录，请先配置 CODEX_HOME。");}
+            if secondary(ui,"复制 MCP 配置"){
+                s.msg=match mcp_config(self.store.root(),&dir){Ok(txt)=>{ui.ctx().copy_text(txt);"已复制本机 stdio 配置。在 DSH 中填写 command 和 args，需 Node 22+。".into()},Err(e)=>format!("配置生成失败 · {e}")};
+            }
+            if secondary(ui,"测试汇报"){
+                let id=format!("probe-{}",chrono::Local::now().timestamp_micros());
+                let data=serde_json::json!({"task_id":0,"id":id,"summary":"测试汇报 · 可直接忽略","status":"测试","next":"检查收件是否正常"});
+                s.msg=match fs::create_dir_all(&dir).and_then(|_|fs::write(dir.join(format!("{id}.json")),data.to_string())){Ok(_)=>{self.last_poll=Instant::now()-Duration::from_secs(30);ui.ctx().request_repaint();"已发送。到「待确认」查看，测试不会更新工作。".into()},Err(e)=>format!("测试失败 · {e}")};
+            }
+        });
+        if !s.msg.is_empty() {
+            let tone = if s.msg.contains("失败") {
+                crate::theme::RUST
+            } else {
+                crate::theme::TEAL
+            };
+            ui.label(RichText::new(&s.msg).size(14.).color(tone));
+        }
+        rule(ui);
+        heading(ui, "普通汇报");
         let rows: Vec<_> = self.board.tasks.iter().filter(|t| !t.done).collect();
         if !rows.iter().any(|t| t.id == s.task) {
             s.task = rows
                 .iter()
                 .find(|t| t.id == self.board.current)
                 .or(rows.first())
-                .map_or(0, |t| t.id)
+                .map_or(0, |t| t.id);
         }
         if let Some(t) = rows.iter().find(|t| t.id == s.task) {
-            ui.collapsing(format!("工作 · {}", t.title), |ui| {
+            hint(
+                ui,
+                "只需汇报进展时，选择一项工作，把绑定指令粘贴到对应会话。",
+            );
+            CollapsingHeader::new(
+                RichText::new(format!("工作 · {}", t.title))
+                    .size(16.)
+                    .color(crate::theme::INK),
+            )
+            .id_salt("binding_work")
+            .show(ui, |ui| {
                 for x in &rows {
-                    ui.selectable_value(&mut s.task, x.id, &x.title);
+                    if crate::theme::choice(ui, s.task == x.id, &x.title).clicked() {
+                        s.task = x.id;
+                    }
                 }
             });
-            ui.horizontal(|ui|{
- if crate::dialogs::secondary(ui,"复制绑定指令"){
- ui.ctx().copy_text(format!("使用 $anchor-report，绑定 Anchor 任务 {}。在有可核实进展、阻塞或待验收时用 --inbox \"{}\" 提交简要阶段汇报。仅在本机或已挂载该目录时写入，远程机器请先确认映射路径。不要代替我验收。",s.task,dir.display()));
- s.msg="已复制，粘贴到对应的 Codex 会话即可。".into()}
- });
+            if secondary(ui, "复制绑定指令") {
+                ui.ctx().copy_text(format!("使用 $anchor-report，绑定 Anchor 任务 {}。在有可核实进展、阻塞或待验收时用 --inbox \"{}\" 提交简要阶段汇报。仅在本机或已挂载该目录时写入，远程机器请先确认映射路径。不要代替我验收。",s.task,dir.display()));
+                s.msg = "已复制绑定指令，粘贴到对应的 Codex 会话即可。".into();
+            }
         } else {
-            ui.label("先新建一个任务，再复制绑定指令。");
+            hint(ui, "添加第一项工作后，就可以复制绑定指令。");
         }
-        ui.horizontal_wrapped(|ui|{
- if let Some(root)=if cfg!(test){Some(self.store.root().join("skills/anchor-report"))}else{skill_path()}{
- let exists=root.join("SKILL.md").exists();
- let changed=exists && (fs::read_to_string(root.join("scripts/report.py")).ok().as_deref()!=Some(SCRIPT)||fs::read_to_string(root.join("SKILL.md")).ok().as_deref()!=Some(SKILL));
- if changed {if crate::dialogs::secondary(ui,"备份并更新 Codex Skill"){s.msg=upgrade(&root).unwrap_or_else(|e|e);}}else{
- if ui.add_enabled_ui(!exists,|ui|crate::dialogs::secondary(ui,if exists{"Skill 已安装"}else{"安装 Codex Skill"})).inner{
- s.msg=install(&root).map(|_|"安装成功。打开新 Codex 会话并粘贴步骤指令。".to_string()).unwrap_or_else(|e|e)}}
- }
- if crate::dialogs::secondary(ui,"复制 MCP 配置"){s.msg=match mcp_config(self.store.root(),&dir){Ok(txt)=>{ui.ctx().copy_text(txt);"已复制本机 stdio 配置。DSH 里按 command 与 args 添加，需 Node 22+。".into()},Err(e)=>e}}
- if crate::dialogs::secondary(ui,"测试汇报"){
- let id=format!("probe-{}",chrono::Local::now().timestamp_micros());
- let data=serde_json::json!({"task_id":0,"id":id,"summary":"测试汇报 · 可直接忽略","status":"测试","next":"检查收件是否正常"});
- s.msg=match fs::create_dir_all(&dir).and_then(|_|fs::write(dir.join(format!("{id}.json")),data.to_string())){Ok(_)=>{self.last_poll=Instant::now()-Duration::from_secs(30);ui.ctx().request_repaint();"已发送。到「待确认」查看，测试不会更新任务。".into()},Err(e)=>e.to_string()}
- }
- });
-        if !s.msg.is_empty() {
-            ui.label(&s.msg);
+        rule(ui);
+        heading(ui, "远程 Codex");
+        hint(
+            ui,
+            "Codex 运行在服务器上时，通过 SSH 连接 Herdr 并部署汇报 Skill。",
+        );
+        if secondary(ui, "连接远程 Herdr") {
+            self.act(Action::Settings);
+            self.tab = 3;
         }
     }
     pub fn timeline_ui(&mut self, ui: &mut Ui) {

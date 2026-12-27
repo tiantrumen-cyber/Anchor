@@ -35,6 +35,8 @@ pub struct Task {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Step {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegate: Option<bool>,
     pub text: String,
     pub detail: String,
     pub done: bool,
@@ -71,6 +73,7 @@ impl Board {
     #[cfg(any(test, feature = "qa"))]
     pub fn seed() -> Self {
         let step = |text: &str, detail: &str| Step {
+            delegate: None,
             text: text.into(),
             detail: detail.into(),
             done: false,

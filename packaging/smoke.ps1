@@ -21,7 +21,7 @@ public class AnchorQA {
         for (int y=0; y<b.Height*3/4; ++y) { int run=0;
         for (int x=b.Width/2; x<b.Width; ++x) {
             Color c=b.GetPixel(x,y);
-            if (Math.Abs(c.R-8)>6 || Math.Abs(c.G-119)>6 || Math.Abs(c.B-111)>6) {run=0; continue;} if (++run < 45) continue;
+            if (Math.Abs(c.R-64)>6 || Math.Abs(c.G-95)>6 || Math.Abs(c.B-85)>6) {run=0; continue;} if (++run < 45) continue;
             left=Math.Min(left,x-run+1);top=Math.Min(top,y);right=Math.Max(right,x);bottom=Math.Max(bottom,y);
         }
         } return Rectangle.FromLTRB(left,top,right+1,bottom+1);
@@ -123,13 +123,30 @@ function Invoke-SmokePass([int]$Pass) {
         }
         if ($ExerciseFocus -and $Pass -eq 1 -and $Replay) {
             $script:factor=1; $script:bx=326; $script:by=280
-            Invoke-ClientClick $h 280 430
+            # Three proposed handoffs sit above the work list. Inspect inline details and collapse.
+            Invoke-ClientClick $h 465 327
+            $null=Save-ClientImage $h 'offer'
+            Invoke-ClientClick $h 465 327
+            Invoke-ClientClick $h 280 576
             $null=Save-ClientImage $h 'sidebar'
-            Invoke-ClientClick $h 850 430
+            Invoke-ClientClick $h 850 576
             $null=Save-ClientImage $h 'checked'
-            Invoke-ClientClick $h 1061 367
+            Invoke-ClientClick $h 1061 513
             $null=Save-ClientImage $h 'work'
-            foreach ($name in 'delete','home','discuss','settings','remote','skill','end','report','summary','clear','import') {
+            foreach ($layout in 'work','home','settings') {
+                if ($layout -ne 'work') {
+                    [IO.File]::WriteAllText("$work\next",$layout)
+                    Move-Item -LiteralPath "$work\next" -Destination "$work\replay"
+                    Wait-Frame $h
+                }
+                foreach ($size in 'compact','wide','default') {
+                    [IO.File]::WriteAllText("$work\next","$size-size")
+                    Move-Item -LiteralPath "$work\next" -Destination "$work\replay"
+                    Wait-Frame $h; Start-Sleep -Milliseconds 650
+                    $null=Save-ClientImage $h "$layout-$size"
+                }
+            }
+            foreach ($name in 'delete','home','discuss','preferences','settings','providers','data','remote','activity','skill','herdr','end','report','summary','new','edit','plan','inbox','prompt','finish','study','ask','clear','import','capture','failure','home') {
                 [IO.File]::WriteAllText("$work\next",$name)
                 Move-Item -LiteralPath "$work\next" -Destination "$work\replay"
                 Wait-Frame $h; Start-Sleep -Milliseconds 450

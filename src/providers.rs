@@ -237,98 +237,253 @@ pub struct Connection {
     result: String,
     rx: Option<mpsc::Receiver<Result<String, String>>>,
     forget: bool,
+    open: Option<&'static str>,
+    failed: bool,
+}
+#[cfg(feature = "qa")]
+impl Connection {
+    pub(crate) fn preview_options(&mut self) {
+        self.open = Some("服务商");
+    }
+}
+fn option_row(ui: &mut Ui, title: &str, selected: bool, expanded: Option<bool>) -> Response {
+    use crate::theme::{INK, MUTED, PALE, TEAL, TINT, WHITE};
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
+    let r = r.on_hover_cursor(CursorIcon::PointingHand);
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title));
+    let p = ui.painter();
+    let bg = if selected || r.is_pointer_button_down_on() {
+        TINT
+    } else if r.hovered() {
+        PALE
+    } else {
+        WHITE
+    };
+    p.rect_filled(rect, 8, bg);
+    {
+        let focused = r.has_focus() || expanded == Some(true);
+        p.rect_stroke(
+            rect,
+            8,
+            Stroke::new(
+                if focused { 1.7_f32 } else { 1_f32 },
+                if focused {
+                    TEAL
+                } else if r.hovered() {
+                    MUTED
+                } else {
+                    crate::theme::EDGE
+                },
+            ),
+            StrokeKind::Inside,
+        );
+    }
+    let icon = rect.right_center() - vec2(21., 0.);
+    let style = if selected {
+        FontId::new(15., FontFamily::Name("Bold".into()))
+    } else {
+        FontId::proportional(16.)
+    };
+    let mut job = eframe::egui::text::LayoutJob::simple_singleline(title.into(), style, INK);
+    job.wrap.max_rows = 1;
+    job.wrap.max_width = (rect.width() - 49.).max(1.);
+    job.wrap.break_anywhere = true;
+    let g = p.layout_job(job);
+    p.galley(
+        pos2(rect.left() + 12., rect.center().y - g.size().y / 2.),
+        g,
+        INK,
+    );
+    let mark = if let Some(up) = expanded {
+        let s = if up { -1. } else { 1. };
+        vec![
+            icon + vec2(-5., -2. * s),
+            icon + vec2(0., 3. * s),
+            icon + vec2(5., -2. * s),
+        ]
+    } else if selected {
+        vec![
+            icon + vec2(-6., 0.),
+            icon + vec2(-2., 4.),
+            icon + vec2(6., -5.),
+        ]
+    } else {
+        vec![]
+    };
+    if !mark.is_empty() {
+        p.add(Shape::line(mark, Stroke::new(1.8_f32, TEAL)));
+    }
+    if r.gained_focus() && !ui.clip_rect().contains_rect(rect) {
+        r.scroll_to_me(Some(Align::Center));
+    }
+    r
+}
+fn chooser(
+    ui: &mut Ui,
+    name: &'static str,
+    choices: &[&str],
+    current: usize,
+    open: &mut Option<&'static str>,
+) -> Option<usize> {
+    use crate::theme::{INK, LINE, WHITE};
+    let mut picked = None;
+    ui.push_id(name, |ui| {
+        let head = ui
+            .horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(112., 42.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_width(112.);
+                        ui.set_min_height(42.);
+                        ui.label(RichText::new(name).size(15.).color(INK));
+                    },
+                );
+                option_row(ui, choices[current], false, Some(*open == Some(name)))
+            })
+            .inner;
+        if head.clicked() {
+            *open = if *open == Some(name) {
+                None
+            } else {
+                Some(name)
+            };
+        }
+        if *open == Some(name) {
+            ui.horizontal_top(|ui| {
+                ui.add_space(112. + ui.spacing().item_spacing.x);
+                ui.vertical(|ui| {
+                    Frame::NONE
+                        .fill(WHITE)
+                        .stroke(Stroke::new(1_f32, LINE))
+                        .corner_radius(10)
+                        .inner_margin(6)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(6., 3.);
+                            for (n, pair) in choices.chunks(2).enumerate() {
+                                ui.columns(2, |cols| {
+                                    for (j, label) in pair.iter().enumerate() {
+                                        let i = n * 2 + j;
+                                        let r = cols[j]
+                                            .push_id(i, |ui| {
+                                                option_row(ui, label, i == current, None)
+                                            })
+                                            .inner;
+                                        if r.clicked() {
+                                            picked = Some(i);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                });
+            });
+            if picked.is_some() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                *open = None;
+                head.request_focus();
+                head.scroll_to_me(None);
+            }
+        }
+    });
+    picked.filter(|&n| n != current)
 }
 impl Anchor {
     pub fn provider_settings(&mut self, ui: &mut Ui) {
+        use crate::{
+            dialogs::{labeled_field, password_field, quiet, secondary},
+            theme::{INK, MUTED, RUST, TEAL},
+        };
         let s = &mut self.settings;
         let state = &mut self.connection;
         let mut i = preset(s);
-        let previous = i;
-        ui.horizontal_wrapped(|ui| {
-            for (j, p) in PRESETS.iter().enumerate() {
-                ui.selectable_value(&mut i, j, p.0);
-            }
-        });
-        ui.separator();
-        if previous != i {
-            select(s, i);
-            *state = Connection::default()
+        ui.label(
+            RichText::new("模型连接")
+                .font(FontId::new(18., FontFamily::Name("Bold".into())))
+                .color(INK),
+        );
+        let names: Vec<_> = PRESETS.iter().map(|p| p.0).collect();
+        if let Some(chosen) = chooser(ui, "服务商", &names, i, &mut state.open) {
+            select(s, chosen);
+            i = chosen;
+            *state = Connection::default();
         }
         if i == 0 {
-            ui.label("仅整理本地计划，不会发送工作数据。");
+            ui.label(
+                RichText::new("本地计划可直接使用。选择模型服务后，即可讨论和拆解工作。")
+                    .size(14.)
+                    .color(MUTED),
+            );
             return;
         }
-        let p = PRESETS[i];
-        if p.1.is_empty() {
-            if ui
-                .add(
-                    TextEdit::singleline(&mut s.endpoint)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("完整请求地址，含接口路径"),
-                )
-                .changed()
-            {
-                *state = Connection::default()
+        let messages = s.protocol == "messages";
+        if let Some(protocol) = chooser(
+            ui,
+            "接口协议",
+            &["OpenAI · Chat Completions", "Anthropic · Messages"],
+            usize::from(messages),
+            &mut state.open,
+        ) {
+            s.protocol = if protocol == 1 { "messages" } else { "chat" }.into();
+            if PRESETS[i].1.is_empty() {
+                s.provider = PRESETS[PRESETS.len() - 2 + protocol].0.into();
             }
-        } else {
-            ui.small(p.1);
+            state.result.clear();
+            state.rx = None;
         }
-        ui.horizontal(|ui| {
-            ui.label("模型名称");
-            if ui
-                .add(TextEdit::singleline(&mut s.model).desired_width(350.))
-                .changed()
-            {
-                state.result.clear();
-                state.rx = None;
-            }
-        });
-        let saved = credentials::read(&s.endpoint).is_some();
-        ui.horizontal(|ui| {
-            ui.label("API 密钥");
-            if ui
-                .add(
-                    TextEdit::singleline(&mut state.key)
-                        .password(true)
-                        .desired_width(350.)
-                        .hint_text(if saved {
-                            "已保存在系统凭据中，输入可替换"
-                        } else {
-                            "输入密钥，仅保存到 Windows 凭据管理器"
-                        }),
-                )
-                .changed()
-            {
-                state.rx = None;
-                state.result.clear();
-                state.forget = false;
-            }
-            if saved
-                && ui
-                    .button(if state.forget {
-                        "取消移除"
-                    } else {
-                        "移除密钥"
-                    })
-                    .clicked()
-            {
-                state.forget = !state.forget;
-                state.key.clear();
-            }
-        });
-        if state.forget {
-            ui.label("保存设置后会移除此地址的密钥。");
+        if labeled_field(ui, "接口地址", &mut s.endpoint, "完整请求地址，含接口路径").changed()
+        {
+            s.provider = PRESETS[PRESETS.len() - 2 + usize::from(s.protocol == "messages")]
+                .0
+                .into();
+            *state = Connection::default();
+        }
+        if labeled_field(ui, "模型名称", &mut s.model, "填写服务商提供的模型标识").changed()
+        {
+            state.result.clear();
+            state.rx = None;
+        }
+        let saved = !(cfg!(feature = "qa") && std::env::var_os("ANCHOR_QA").is_some())
+            && !s.endpoint.trim().is_empty()
+            && credentials::read(&s.endpoint).is_some();
+        if password_field(
+            ui,
+            "API 密钥",
+            &mut state.key,
+            if saved {
+                "已保存在系统凭据中，输入可替换"
+            } else if s.endpoint.starts_with("http://") {
+                "本机服务可留空"
+            } else {
+                "保存在 Windows 凭据管理器中"
+            },
+        )
+        .changed()
+        {
+            state.rx = None;
+            state.result.clear();
+            state.forget = false;
         }
         if let Some(rx) = &state.rx {
-            if let Ok(res) = rx.try_recv() {
-                state.result = res.unwrap_or_else(|e| e);
-                state.rx = None
+            let answer = match rx.try_recv() {
+                Ok(answer) => Some(answer),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("连接检查已中断，请重试。".to_owned()))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(answer) = answer {
+                state.failed = answer.is_err();
+                state.result = answer.unwrap_or_else(|e| format!("连接失败 · {e}"));
+                state.rx = None;
             }
         }
         ui.horizontal_wrapped(|ui| {
+            ui.add_space(112. + ui.spacing().item_spacing.x);
             if ui
-                .add_enabled(state.rx.is_none() && !state.forget, Button::new("测试连接"))
-                .clicked()
+                .add_enabled_ui(state.rx.is_none() && !state.forget, |ui| {
+                    secondary(ui, "测试连接")
+                })
+                .inner
             {
                 let a = ChatAdvisor::new(s, &state.key);
                 let (tx, rx) = mpsc::channel();
@@ -337,18 +492,49 @@ impl Anchor {
                 let ctx = ui.ctx().clone();
                 std::thread::spawn(move || {
                     let _ = tx.send(a.probe());
-                    ctx.request_repaint()
+                    ctx.request_repaint();
                 });
+            }
+            if saved
+                && quiet(
+                    ui,
+                    if state.forget {
+                        "取消移除"
+                    } else {
+                        "移除密钥"
+                    },
+                )
+            {
+                state.forget = !state.forget;
+                state.key.clear();
+                state.rx = None;
+                state.result.clear();
             }
             if state.rx.is_some() {
                 ui.spinner();
-            } else if !state.result.is_empty() {
-                ui.label(&state.result);
-            } else {
-                ui.small("只发送一句连接检查，不包含任务。");
             }
+            let (text, tone) = if state.forget {
+                ("保存设置后会移除此地址的密钥。", RUST)
+            } else if state.rx.is_some() {
+                ("正在检查连接…", MUTED)
+            } else if !state.result.is_empty() {
+                (
+                    state.result.as_str(),
+                    if state.failed { RUST } else { TEAL },
+                )
+            } else {
+                ("仅发送连接检查，不包含工作数据。", MUTED)
+            };
+            ui.label(RichText::new(text).size(14.).color(tone));
         });
-        ui.small("添加工作会发送原话和偏好。单项讨论只用该工作，调整安排会发送未完成工作摘要。");
+        ui.add_space(6.);
+        ui.label(
+            RichText::new(
+                "添加工作时发送原话和偏好。单项讨论仅使用当前工作，调整安排会发送未完成工作摘要。",
+            )
+            .size(14.)
+            .color(MUTED),
+        );
     }
     pub fn persist_provider(&mut self, c: &Config) -> Result<(), String> {
         if preset(c) == 0 {
@@ -371,6 +557,54 @@ impl Anchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chooser_opens_selects_and_closes_in_place() {
+        use eframe::egui::Event;
+        let ctx = Context::default();
+        crate::theme::install(&ctx, FontDefinitions::default());
+        let mut open = None;
+        let mut picked = None;
+        let mut frame = |events: Vec<Event>| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780., 400.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        if let Some(n) =
+                            chooser(ui, "接口协议", &["第一个", "第二个"], 0, &mut open)
+                        {
+                            picked = Some(n);
+                        }
+                    });
+                },
+            );
+            (open, picked)
+        };
+        let click = |pos: Pos2| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        frame(vec![]);
+        assert_eq!(frame(click(pos2(280., 30.))), (Some("接口协议"), None));
+        frame(vec![]);
+        assert_eq!(frame(click(pos2(575., 85.))), (None, Some(1)));
+    }
     #[test]
     fn presets_are_distinct() {
         let mut c = Config::default();
@@ -421,6 +655,9 @@ mod protocol_tests {
         net::TcpListener,
     };
     fn mock(claude: bool) -> ChatAdvisor {
+        mock_for(claude, false)
+    }
+    fn mock_for(claude: bool, scan: bool) -> ChatAdvisor {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/api", listener.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -435,7 +672,12 @@ mod protocol_tests {
                 let raw = String::from_utf8_lossy(&buf[..used]);
                 if let Some((headers, body)) = raw.split_once("\r\n\r\n") {
                     if let Ok(v) = serde_json::from_str::<Value>(body) {
-                        if claude {
+                        if scan {
+                            assert!(
+                                !body.contains("PRIVATE_CONTEXT") && !body.contains("PRIVATE_PANE")
+                            );
+                            assert!(body.contains("阅读新接口约定"));
+                        } else if claude {
                             assert!(headers.to_lowercase().contains("x-api-key: fake"));
                             assert!(v.get("system").is_some());
                         } else {
@@ -452,6 +694,11 @@ mod protocol_tests {
             };
             assert_eq!(payload["model"], "mock");
             let draft=json!({"title":"核对数据","why":"问过进展","project":"性能","next":"读取日志","steps":["汇总数据","核对版本"],"later":["并发"]}).to_string();
+            let draft = if scan {
+                json!({"candidates":[{"task":77,"step":1,"action":"","outcome":"变更对照表","basis":"以现有规范为准，列出差异后停止"}]}).to_string()
+            } else {
+                draft
+            };
             let response = if claude {
                 json!({"content":[{"type":"text","text":draft}]})
             } else {
@@ -473,6 +720,48 @@ mod protocol_tests {
             },
             "fake",
         )
+    }
+    #[test]
+    fn home_scan_through_dsh_keeps_the_original_step_and_order() {
+        use crate::{
+            model::{Step, Task},
+            opportunities::Discovery,
+        };
+        let b = Board {
+            tasks: vec![Task {
+                id: 77,
+                title: "接口评审".into(),
+                session: "PRIVATE_PANE".into(),
+                context: vec![("PRIVATE_CONTEXT".into(), "不要发送".into())],
+                steps: vec![
+                    Step {
+                        text: "我来确认".into(),
+                        ..Default::default()
+                    },
+                    Step {
+                        text: "阅读新接口约定".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut d = Discovery::default();
+        assert!(d.list(&b).is_empty());
+        let c = mock_for(false, true).config;
+        d.start(&eframe::egui::Context::default(), &b, &c);
+        let started = std::time::Instant::now();
+        while d.busy() && started.elapsed() < Duration::from_secs(35) {
+            d.update(&b);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let rows = d.list(&b);
+        assert_eq!(rows.len(), 1, "{}", d.message);
+        assert_eq!(rows[0].step, Some(1));
+        assert_eq!(rows[0].action, "阅读新接口约定");
+        assert_eq!(rows[0].outcome, "变更对照表");
+        assert!(b.tasks[0].execution.step().is_none());
     }
     #[test]
     fn both_protocols_to_draft() {

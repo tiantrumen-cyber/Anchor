@@ -209,7 +209,7 @@ impl HerdrState {
         self.toolbar(ui);
         for pane in &self.panes {
             let selected = dest.is_some_and(|d| d.server.is_empty() && d.pane == pane.pane_id);
-            if ui.selectable_label(selected, pane.caption()).clicked() && !selected {
+            if crate::theme::choice(ui, selected, pane.caption()).clicked() && !selected {
                 return Some(pane.pane_id.clone());
             }
         }
@@ -239,22 +239,33 @@ impl HerdrState {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Herdr 面板");
+            crate::integrations::heading(ui, "本机 Herdr");
             if ui
-                .add_enabled(
-                    self.pending.is_none(),
-                    eframe::egui::Button::new("刷新面板"),
-                )
-                .clicked()
+                .add_enabled_ui(self.pending.is_none(), |ui| {
+                    crate::dialogs::secondary(ui, "刷新面板")
+                })
+                .inner
             {
                 self.start(ui, None);
             }
             if self.pending.is_some() {
                 ui.spinner();
-            } else if !self.status.is_empty() {
-                ui.label(&self.status);
+                crate::integrations::hint(ui, "正在读取…");
             }
         });
+        if self.pending.is_none() && !self.status.is_empty() {
+            let ok = self.status.contains("已连接") || self.preview.is_some();
+            let message = if ok {
+                self.status.clone()
+            } else {
+                format!("读取失败 · {}", self.status)
+            };
+            ui.label(eframe::egui::RichText::new(message).size(14.).color(if ok {
+                crate::theme::TEAL
+            } else {
+                crate::theme::RUST
+            }));
+        }
     }
 }
 
@@ -270,22 +281,36 @@ impl Anchor {
     }
     pub fn bind_ui(&mut self, ui: &mut Ui) {
         self.herdr.toolbar(ui);
-        ui.weak("选择面板后保存关联。刷新仅获取面板信息。");
+        crate::integrations::hint(ui, "选择面板后保存关联。刷新仅获取面板信息。");
         for pane in &self.herdr.panes {
             let key = format!("herdr:{}", pane.pane_id);
             let selected = self.draft.session == key;
-            if ui.selectable_label(selected, pane.caption()).clicked() {
+            if crate::theme::choice(ui, selected, pane.caption()).clicked() {
                 self.draft.session = if selected { String::new() } else { key };
             }
         }
     }
     pub fn herdr_ui(&mut self, ui: &mut Ui) {
+        use crate::{
+            dialogs::{quiet, secondary},
+            integrations::{heading, hint, rule},
+            theme::{INK, PALE},
+        };
         let state = &mut self.herdr;
         state.toolbar(ui);
-        ui.weak("在工作页的「Codex 会话」中关联面板。仅点击查看时读取输出，请留意敏感信息。");
+        hint(
+            ui,
+            "刷新只获取面板信息。在工作页的「Codex 会话」中绑定面板后，可手动查看最近输出。",
+        );
         let mut read = None;
         for pane in &state.panes {
-            ui.label(pane.caption());
+            rule(ui);
+            ui.label(
+                eframe::egui::RichText::new(pane.caption())
+                    .size(16.)
+                    .color(INK)
+                    .strong(),
+            );
             for task in self.board.tasks.iter().filter(|t| {
                 !t.done
                     && t.destination()
@@ -293,11 +318,8 @@ impl Anchor {
             }) {
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add_enabled(
-                            state.pending.is_none(),
-                            eframe::egui::Button::new("查看最近输出"),
-                        )
-                        .clicked()
+                        .add_enabled_ui(state.pending.is_none(), |ui| secondary(ui, "查看最近输出"))
+                        .inner
                     {
                         read = Some(pane.pane_id.clone());
                     }
@@ -309,18 +331,32 @@ impl Anchor {
             state.start(ui, read);
         }
         if let Some((id, text)) = &state.preview {
-            ui.strong(format!("{id} · 最近输出"));
-            ScrollArea::vertical()
-                .id_salt("herdr-preview")
-                .max_height(220.)
+            rule(ui);
+            let clear = ui
+                .horizontal_wrapped(|ui| {
+                    heading(ui, format!("{id} · 最近输出"));
+                    quiet(ui, "清除预览")
+                })
+                .inner;
+            hint(ui, "仅在本机显示。部分敏感内容可能未被识别，分享前请检查。");
+            eframe::egui::Frame::NONE
+                .fill(PALE)
+                .corner_radius(8)
+                .inner_margin(12)
                 .show(ui, |ui| {
-                    if text.trim().is_empty() {
-                        ui.weak("面板暂无输出");
-                    } else {
-                        ui.monospace(text);
-                    }
+                    ScrollArea::vertical()
+                        .id_salt("herdr-preview")
+                        .max_height(220.)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if text.trim().is_empty() {
+                                hint(ui, "面板暂无输出");
+                            } else {
+                                ui.monospace(text);
+                            }
+                        });
                 });
-            if ui.button("清除预览").clicked() {
+            if clear {
                 state.preview = None;
             }
         }

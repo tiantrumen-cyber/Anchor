@@ -3,13 +3,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-const PALE: Color32 = Color32::from_rgb(245, 247, 248);
-const TINT: Color32 = Color32::from_rgb(228, 244, 240);
-const INK: Color32 = Color32::from_rgb(23, 43, 51);
-const TEAL: Color32 = Color32::from_rgb(8, 119, 111);
-const RUST: Color32 = Color32::from_rgb(164, 69, 44);
-const MUTED: Color32 = Color32::from_rgb(81, 99, 107);
-const LINE: Color32 = Color32::from_rgb(217, 226, 228);
+use crate::theme::{INK, LINE, MUTED, PALE, RUST, TEAL, TINT, WHITE};
 
 fn strong(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text)
@@ -20,8 +14,8 @@ fn note(ui: &mut Ui, text: impl Into<String>) {
     ui.label(RichText::new(text).size(14.).color(MUTED));
 }
 fn section(ui: &mut Ui, text: impl Into<String>) {
-    ui.add_space(5.);
-    ui.label(strong(text, 16.));
+    ui.add_space(8.);
+    ui.label(strong(text, 18.));
 }
 fn rule(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.), Sense::hover());
@@ -41,44 +35,60 @@ fn focus_ring(ui: &Ui, r: &Response) {
         }
     }
 }
+fn shade(from: Color32, to: Color32, fraction: f32) -> Color32 {
+    let channel = |x: u8, y: u8| (x as f32 * (1. - fraction) + y as f32 * fraction).round() as u8;
+    Color32::from_rgb(
+        channel(from.r(), to.r()),
+        channel(from.g(), to.g()),
+        channel(from.b(), to.b()),
+    )
+}
 fn action(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) -> bool {
-    let outline = fill == Color32::WHITE;
-    let hover = if fill == TEAL {
-        Color32::from_rgb(5, 99, 92)
-    } else if fill == RUST {
-        Color32::from_rgb(141, 52, 33)
+    let enabled = ui.is_enabled();
+    let solid = fill == TEAL || fill == RUST;
+    let hover = if solid {
+        shade(fill, INK, 0.18)
     } else if ink == RUST {
-        Color32::from_rgb(255, 240, 235)
-    } else if outline {
-        PALE
-    } else {
+        shade(WHITE, RUST, 0.08)
+    } else if fill == TINT {
         TINT
+    } else {
+        PALE
+    };
+    let down = if solid {
+        shade(fill, INK, 0.36)
+    } else {
+        shade(hover, ink, 0.12)
     };
     let response = ui
         .scope(|ui| {
+            ui.spacing_mut().button_padding = vec2(if solid { 18. } else { 14. }, 6.);
             let widgets = &mut ui.visuals_mut().widgets;
             for (state, bg) in [
                 (&mut widgets.inactive, fill),
                 (&mut widgets.hovered, hover),
-                (&mut widgets.active, hover.gamma_multiply(0.94)),
+                (&mut widgets.active, down),
             ] {
-                state.weak_bg_fill = bg;
+                state.weak_bg_fill = if enabled { bg } else { PALE };
                 state.expansion = 0.;
-                state.bg_stroke = if outline {
-                    Stroke::new(1_f32, if bg == fill { LINE } else { MUTED })
+                let edge = if !enabled {
+                    crate::theme::EDGE
+                } else if bg == fill || solid {
+                    crate::theme::button_edge(fill)
                 } else {
-                    Stroke::NONE
+                    MUTED
                 };
+                state.bg_stroke = Stroke::new(1_f32, edge);
             }
-            let label = if ink == Color32::WHITE || fill == TINT {
+            let text = if solid || fill == TINT {
                 strong(text, 15.)
             } else {
                 RichText::new(text).size(15.)
             };
             ui.add(
-                Button::new(label.color(ink))
+                Button::new(text.color(if enabled { ink } else { MUTED }))
                     .frame(true)
-                    .min_size(vec2(44., 38.))
+                    .min_size(vec2(44., if solid { 42. } else { 38. }))
                     .corner_radius(8),
             )
         })
@@ -90,65 +100,115 @@ fn action(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) -> bool {
     response.clicked()
 }
 pub(crate) fn primary(ui: &mut Ui, text: &str) -> bool {
-    action(ui, text, TEAL, Color32::WHITE)
+    action(ui, text, TEAL, WHITE)
 }
 pub(crate) fn secondary(ui: &mut Ui, text: &str) -> bool {
-    action(ui, text, Color32::WHITE, INK)
+    action(ui, text, WHITE, INK)
 }
 pub(crate) fn quiet(ui: &mut Ui, text: &str) -> bool {
-    action(ui, text, Color32::TRANSPARENT, TEAL)
+    action(ui, text, Color32::TRANSPARENT, MUTED)
+}
+pub(crate) fn danger(ui: &mut Ui, text: &str) -> bool {
+    action(ui, text, RUST, WHITE)
 }
 
-pub(crate) fn labeled_field(ui: &mut Ui, name: &str, s: &mut String, hint: &str) -> Response {
-    ui.horizontal(|ui| {
-        let label = ui.add_sized(
-            [112., 40.],
-            Label::new(RichText::new(name).size(15.).color(MUTED)).halign(Align::LEFT),
-        );
-        let r = ui
-            .add(
-                TextEdit::singleline(s)
-                    .margin(Margin::symmetric(12, 9))
-                    .hint_text(hint)
+fn input(ui: &mut Ui, edit: TextEdit<'_>) -> Response {
+    let response = ui
+        .scope(|ui| {
+            let v = ui.visuals_mut();
+            v.extreme_bg_color = WHITE;
+            v.widgets.inactive.bg_stroke = Stroke::new(1_f32, crate::theme::EDGE);
+            v.widgets.hovered.bg_stroke = Stroke::new(1_f32, MUTED);
+            v.widgets.inactive.corner_radius = 8.into();
+            v.widgets.hovered.corner_radius = 8.into();
+            v.widgets.active.corner_radius = 8.into();
+            v.selection.stroke = Stroke::new(1.5_f32, TEAL);
+            ui.add(
+                edit.font(FontId::proportional(16.))
+                    .text_color(INK)
                     .desired_width(f32::INFINITY),
             )
-            .labelled_by(label.id);
-        focus_ring(ui, &r);
+        })
+        .inner;
+    focus_ring(ui, &response);
+    response
+}
+fn single(ui: &mut Ui, name: &str, s: &mut String, hint: &str, password: bool) -> Response {
+    ui.horizontal(|ui| {
+        let w = 112_f32.min(ui.available_width() * 0.31);
+        let label = ui
+            .allocate_ui_with_layout(vec2(w, 42.), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(w);
+                ui.set_min_height(42.);
+                ui.add(Label::new(RichText::new(name).size(15.).color(INK)).wrap())
+            })
+            .inner;
+        let r = input(
+            ui,
+            TextEdit::singleline(s)
+                .password(password)
+                .margin(Margin::symmetric(12, 10))
+                .hint_text(RichText::new(hint).size(15.).color(MUTED)),
+        )
+        .labelled_by(label.id);
         #[cfg(test)]
         tests::track(name, &r);
         r
     })
     .inner
 }
+pub(crate) fn labeled_field(ui: &mut Ui, name: &str, s: &mut String, hint: &str) -> Response {
+    single(ui, name, s, hint, false)
+}
+pub(crate) fn password_field(ui: &mut Ui, name: &str, s: &mut String, hint: &str) -> Response {
+    single(ui, name, s, hint, true)
+}
 pub(crate) fn field(ui: &mut Ui, name: &str, s: &mut String) {
     labeled_field(ui, name, s, "");
 }
 pub(crate) fn multi(ui: &mut Ui, s: &mut String, n: usize) {
-    let r = ui.add(
+    multiline(ui, s, n, "");
+}
+fn multiline(ui: &mut Ui, s: &mut String, n: usize, hint: &str) {
+    input(
+        ui,
         TextEdit::multiline(s)
-            .margin(12)
+            .margin(16)
             .desired_rows(n)
-            .desired_width(f32::INFINITY),
+            .hint_text(RichText::new(hint).size(15.).color(MUTED)),
     );
-    focus_ring(ui, &r);
 }
 impl Anchor {
     fn tabs(&mut self, ui: &mut Ui, labels: &[&str]) {
+        let mut selected = None;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.;
             for (n, label) in labels.iter().enumerate() {
                 let active = self.tab == n;
-                if action(
-                    ui,
-                    label,
-                    if active { TINT } else { Color32::TRANSPARENT },
-                    if active { TEAL } else { MUTED },
-                ) {
+                let item = ui.scope(|ui| {
+                    action(
+                        ui,
+                        label,
+                        if active { TINT } else { Color32::TRANSPARENT },
+                        if active { TEAL } else { MUTED },
+                    )
+                });
+                if item.inner {
                     self.tab = n;
                     self.notice.clear();
                 }
+                if active {
+                    selected = Some(item.response.rect.x_range());
+                }
             }
         });
-        rule(ui);
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.), Sense::hover());
+        ui.painter()
+            .hline(bar.x_range(), bar.center().y, (1_f32, LINE));
+        if let Some(range) = selected {
+            ui.painter().hline(range, bar.center().y, (3_f32, TEAL));
+        }
+        ui.add_space(8.);
     }
     pub fn dialog(&mut self, ctx: &Context) {
         let Some(a) = self.panel.clone() else { return };
@@ -174,85 +234,95 @@ impl Anchor {
         };
         let id = Id::new(("page", std::mem::discriminant(&a), title));
         let page = CentralPanel::default()
-            .frame(Frame::NONE.fill(Color32::WHITE))
+            .frame(Frame::NONE.fill(WHITE))
             .show(ctx, |ui| {
-                let pad = ((ui.available_width() - 780.) / 2.).max(32.) as i8;
-                Frame::NONE
-                    .inner_margin(Margin::symmetric(pad, 36))
-                    .show(ui, |ui| {
-                        ui.push_id(id, |ui| {
-                            ui.spacing_mut().item_spacing = vec2(10., 10.);
-                            ui.spacing_mut().button_padding = vec2(15., 7.);
-                            ui.visuals_mut().override_text_color = Some(INK);
-                            ui.visuals_mut().extreme_bg_color = PALE;
-                            ui.visuals_mut().selection.stroke = Stroke::new(1.5_f32, TEAL);
-                            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(185, 231, 224);
-                            ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1_f32, MUTED);
-                            ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(1.5_f32, TEAL);
-                            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, LINE);
-                            ui.visuals_mut().widgets.inactive.corner_radius = 7.into();
-                            let close = ui
-                                .horizontal(|ui| {
-                                    ui.add_sized(
-                                        [ui.available_width() - 88., 35.],
-                                        Label::new(strong(title, 24.))
-                                            .truncate()
-                                            .halign(Align::LEFT),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        quiet(ui, "关闭")
-                                    })
-                                    .inner
-                                })
-                                .inner;
-                            match &a {
-                                Action::Settings => {
-                                    self.tabs(ui, &["工作偏好", "模型服务", "数据管理", "远程连接"])
-                                }
-                                Action::Activity => {
-                                    self.tabs(ui, &["待确认", "接入 Codex", "Herdr 面板"])
-                                }
-                                Action::New | Action::Edit(_) => {
-                                    self.tabs(ui, &["基本信息", "阶段清单", "会话与跟进"])
-                                }
-                                _ => rule(ui),
-                            }
-                            let editor = matches!(a, Action::New | Action::Edit(_));
-                            let preferences = a == Action::Settings && self.tab < 2;
-                            let footer = if editor || preferences { 70. } else { 0. };
-                            let reserved = ui.min_rect().height() + 158. + footer;
-                            let max_content =
-                                (ctx.screen_rect().height() - reserved).clamp(100., 680.);
-                            ScrollArea::vertical()
-                                .id_salt(("content", self.tab))
-                                .max_height(max_content)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width() - 12.);
-                                    if editor || preferences {
-                                        ui.set_min_height(288_f32.min(max_content));
-                                    }
-                                    ui.add_space(3.);
-                                    self.contents(ui, ctx, a.clone());
-                                    ui.add_space(3.);
-                                });
-                            if editor {
-                                self.task_footer(ui);
-                            } else if preferences {
-                                self.settings_footer(ui);
-                            }
-                            if !self.notice.is_empty() && self.notice != "请先填写阶段目标"
-                            {
-                                ui.add(
-                                    Label::new(RichText::new(&self.notice).size(14.).color(TEAL))
-                                        .truncate(),
+                // Keep dimensions in points. Margin uses i8 and cannot represent wide gutters.
+                let outer = ui.available_rect_before_wrap().shrink2(vec2(24., 32.));
+                let column = Rect::from_center_size(
+                    outer.center(),
+                    vec2(outer.width().min(880.), outer.height()),
+                );
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .id_salt(id)
+                        .max_rect(column)
+                        .layout(Layout::top_down(Align::Min)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing = vec2(12., 12.);
+                        ui.style_mut()
+                            .text_styles
+                            .insert(TextStyle::Body, FontId::proportional(16.));
+                        ui.spacing_mut().button_padding = vec2(14., 6.);
+                        ui.visuals_mut().override_text_color = Some(INK);
+                        ui.visuals_mut().extreme_bg_color = WHITE;
+                        ui.visuals_mut().selection.stroke = Stroke::new(1.5_f32, TEAL);
+                        ui.visuals_mut().selection.bg_fill = TINT;
+                        ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1_f32, MUTED);
+                        ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(1.5_f32, TEAL);
+                        ui.visuals_mut().widgets.inactive.bg_stroke =
+                            Stroke::new(1_f32, crate::theme::EDGE);
+                        ui.visuals_mut().widgets.inactive.corner_radius = 8.into();
+                        let close = ui
+                            .horizontal(|ui| {
+                                ui.allocate_ui_with_layout(
+                                    vec2(ui.available_width() - 92., 44.),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.add(Label::new(strong(title, 28.)).truncate());
+                                    },
                                 );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    quiet(ui, "关闭")
+                                })
+                                .inner
+                            })
+                            .inner;
+                        ui.add_space(4.);
+                        match &a {
+                            Action::Settings => {
+                                self.tabs(ui, &["工作偏好", "模型服务", "数据管理", "远程连接"])
                             }
-                            close
-                        })
-                        .inner
-                    })
-                    .inner
+                            Action::Activity => {
+                                self.tabs(ui, &["待确认", "接入 Codex", "Herdr 面板"])
+                            }
+                            Action::New | Action::Edit(_) => {
+                                self.tabs(ui, &["基本信息", "阶段清单", "会话与跟进"])
+                            }
+                            _ => rule(ui),
+                        }
+                        let editor = matches!(a, Action::New | Action::Edit(_));
+                        let preferences = a == Action::Settings && self.tab < 2;
+                        let document =
+                            matches!(a, Action::Prompt | Action::Report | Action::FinishDay);
+                        let footer = editor || preferences || document;
+                        let max_content =
+                            (ui.available_height() - if footer { 116. } else { 44. }).max(100.);
+                        ScrollArea::vertical()
+                            .id_salt(("content", self.tab))
+                            .max_height(max_content)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width() - 12.);
+                                ui.add_space(4.);
+                                self.contents(ui, ctx, a.clone());
+                                ui.add_space(4.);
+                            });
+                        if editor {
+                            self.task_footer(ui);
+                        } else if preferences {
+                            self.settings_footer(ui);
+                        } else if document {
+                            self.document_footer(ui, ctx, &a);
+                        }
+                        if !self.notice.is_empty() && self.notice != "请先填写阶段目标" {
+                            ui.add(
+                                Label::new(RichText::new(&self.notice).size(14.).color(INK)).wrap(),
+                            );
+                        }
+                        close
+                    },
+                )
+                .inner
             });
         if self.panel.as_ref() == Some(&a)
             && self.error.is_empty()
@@ -274,19 +344,28 @@ impl Anchor {
             Action::Settings => self.preferences(ui),
             Action::Discuss => self.discuss_ui(ui, ctx),
             Action::Done => {
-                if secondary(ui, "生成周报") {
-                    self.act(Action::Report);
-                    return;
-                }
-                section(ui, "已确认的进展");
-                if self.board.events.is_empty() {
-                    ui.label("还没有已确认的进展。");
-                }
-                for e in self.board.events.iter().rev() {
-                    ui.horizontal_top(|ui| {
-                        note(ui, &e.date);
-                        ui.label(&e.text);
+                ui.horizontal(|ui| {
+                    ui.label(strong("已确认的进展", 18.));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary(ui, "生成周报") {
+                            self.act(Action::Report);
+                        }
                     });
+                });
+                if self.board.events.is_empty() {
+                    note(
+                        ui,
+                        "还没有已确认的进展。完成工作或验收 AI 汇报后，成果会按日期出现在这里。",
+                    );
+                }
+                let mut previous = None;
+                for e in self.board.events.iter().rev() {
+                    if previous != Some(&e.date) {
+                        ui.add_space(8.);
+                        note(ui, &e.date);
+                        previous = Some(&e.date);
+                    }
+                    ui.label(&e.text);
                 }
                 if self.board.tasks.iter().any(|t| t.done) {
                     rule(ui);
@@ -374,41 +453,20 @@ impl Anchor {
                 } else {
                     note(
                         ui,
-                        "可直接修改下方内容，保存时会生成一份新的 Markdown 文件。",
+                        if a == Action::FinishDay {
+                            "确认今天的进展和下次切入点。保存回顾并退出会先生成 Markdown 文件。"
+                        } else {
+                            "可直接修改下方内容，保存时会生成一份新的 Markdown 文件。"
+                        },
                     );
                 }
-                multi(ui, &mut self.buffer, 11);
-                ui.horizontal_wrapped(|ui| {
-                    let copy = if a == Action::FinishDay {
-                        secondary(ui, "复制全文")
-                    } else {
-                        primary(ui, "复制全文")
-                    };
-                    if copy {
-                        ctx.copy_text(self.buffer.clone());
-                        self.notice = "已复制到剪贴板".into()
-                    }
-                    let save = a != Action::Prompt && secondary(ui, "保存为 Markdown");
-                    let quit = a == Action::FinishDay && primary(ui, "保存回顾并退出");
-                    if save || quit {
-                        let path = self.store.root().join(
-                            chrono::Local::now()
-                                .format("Anchor-%Y%m%d-%H%M%S-%f.md")
-                                .to_string(),
-                        );
-                        match fs::write(&path, &self.buffer) {
-                            Ok(()) if quit => ctx.send_viewport_cmd(ViewportCommand::Close),
-                            Ok(()) => self.notice = format!("已保存到 {}", path.display()),
-                            Err(e) => self.error = e.to_string(),
-                        }
-                    }
-                });
+                multiline(ui, &mut self.buffer, 18, "在这里整理内容…");
             }
             Action::Clear => {
                 ui.label(
                     "清除当前工作台的任务和成果记录，保留工作偏好和目录设置。不会改动 Obsidian。",
                 );
-                if action(ui, "确认清空任务和成果", RUST, Color32::WHITE) {
+                if danger(ui, "确认清空任务和成果") {
                     if self.commit(Board {
                         memory: self.board.memory.clone(),
                         vault: self.board.vault.clone(),
@@ -437,6 +495,34 @@ impl Anchor {
             self.panel = Some(Action::Settings);
             self.tab = 2;
         }
+    }
+    fn document_footer(&mut self, ui: &mut Ui, ctx: &Context, a: &Action) {
+        rule(ui);
+        ui.horizontal_wrapped(|ui| {
+            let copy = if *a == Action::FinishDay {
+                secondary(ui, "复制全文")
+            } else {
+                primary(ui, "复制全文")
+            };
+            if copy {
+                ctx.copy_text(self.buffer.clone());
+                self.notice = "已复制到剪贴板".into()
+            }
+            let save = *a != Action::Prompt && secondary(ui, "保存为 Markdown");
+            let quit = *a == Action::FinishDay && primary(ui, "保存回顾并退出");
+            if save || quit {
+                let path = self.store.root().join(
+                    chrono::Local::now()
+                        .format("Anchor-%Y%m%d-%H%M%S-%f.md")
+                        .to_string(),
+                );
+                match fs::write(&path, &self.buffer) {
+                    Ok(()) if quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+                    Ok(()) => self.notice = format!("已保存到 {}", path.display()),
+                    Err(e) => self.error = e.to_string(),
+                }
+            }
+        });
     }
     fn list(&mut self, ui: &mut Ui, a: &Action) {
         let project = match a {
@@ -687,14 +773,37 @@ impl Anchor {
     }
     fn preferences(&mut self, ui: &mut Ui) {
         if self.tab == 0 {
-            if secondary(ui, "连接 Codex 与 Herdr") {
-                self.act(Action::Activity);
-                self.tab = 1;
-                return;
-            }
             section(ui, "你的工作习惯");
             note(ui, "写下安排工作时希望考虑的优先级、工作节奏和限制。");
-            multi(ui, &mut self.memory, 2);
+            multiline(
+                ui,
+                &mut self.memory,
+                4,
+                "例如，上午优先核对重要结果，下午集中回复协作消息。",
+            );
+            rule(ui);
+            ui.horizontal(|ui| {
+                ui.label(strong("阶段汇报", 18.));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary(ui, "连接 Codex 与 Herdr") {
+                        self.act(Action::Activity);
+                        self.tab = 1;
+                    }
+                });
+            });
+            labeled_field(
+                ui,
+                "汇报文件夹",
+                &mut self.settings.inbox,
+                "留空使用默认目录",
+            );
+            note(
+                ui,
+                format!(
+                    "默认汇报目录   {}",
+                    self.store.root().join("updates").display()
+                ),
+            );
             rule(ui);
             ui.collapsing("Markdown 同步（可选）", |ui| {
                 labeled_field(
@@ -708,14 +817,6 @@ impl Anchor {
                     "每次确认进度后，同步到 Obsidian 的 Anchor/工作台.md",
                 );
             });
-            field(ui, "汇报文件夹", &mut self.settings.inbox);
-            note(
-                ui,
-                format!(
-                    "默认汇报目录   {}",
-                    self.store.root().join("updates").display()
-                ),
-            );
         } else if self.tab == 1 {
             self.provider_settings(ui);
         } else {
@@ -731,7 +832,7 @@ impl Anchor {
         let save = ui
             .horizontal_wrapped(|ui| {
                 let save = primary(ui, "保存设置");
-                if self.tab == 0 && secondary(ui, "重新查看入门指导") {
+                if self.tab == 0 && quiet(ui, "重新查看入门指导") {
                     self.act(Action::Guide);
                 }
                 save
@@ -781,8 +882,9 @@ impl Anchor {
             });
         }
         rule(ui);
+        section(ui, "清空工作记录");
         note(ui, "清空后会保留工作偏好和目录设置。");
-        if action(ui, "清空工作记录…", Color32::TRANSPARENT, RUST) {
+        if action(ui, "清空工作记录…", WHITE, RUST) {
             self.act(Action::Clear)
         }
     }

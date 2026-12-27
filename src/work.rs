@@ -1,15 +1,10 @@
 //! A single work item, with a private conversation and explicit review of all proposals.
 use super::*;
-use crate::dialogs::{field, multi, primary, quiet, secondary};
+use crate::dialogs::{labeled_field, multi, primary, quiet, secondary};
+use crate::theme::{BLUE, INK, LINE, MUTED, PALE, RUST, TEAL, TINT, WHITE};
 use serde::Deserialize;
 use serde_json::json;
 
-const INK: Color32 = Color32::from_rgb(23, 43, 51);
-const MUTED: Color32 = Color32::from_rgb(81, 99, 107);
-const TEAL: Color32 = Color32::from_rgb(8, 119, 111);
-const PALE: Color32 = Color32::from_rgb(245, 247, 248);
-const TINT: Color32 = Color32::from_rgb(228, 244, 240);
-const WARN: Color32 = Color32::from_rgb(160, 63, 43);
 const AI: &str = "可交给 AI · ";
 const SYSTEM: &str = r#"你是当前这一项工作的协作助手。简洁中文回答。只返回 JSON 对象，不要 Markdown。
 格式 {"reply":"回答或关键追问","next":"下一步","report_at":"何时值得汇报","steps":[{"text":"步骤","detail":"材料、产物和停止条件","ai":true}],"later":["后续步骤"]}。
@@ -79,11 +74,21 @@ fn proposed(t: &Task, s: Suggestion) -> Result<Task, String> {
             if text.is_empty() || draft.steps.iter().any(|x| x.text.trim() == text) {
                 return Err("建议中有空白或重复步骤，请重新讨论。".into());
             }
+            let manual_block = t
+                .steps
+                .iter()
+                .any(|s| !s.done && s.text.trim() == text && s.delegate == Some(false));
+            let allow = step.ai && !manual_block;
             draft.steps.push(Step {
+                delegate: if manual_block {
+                    Some(false)
+                } else {
+                    allow.then_some(true)
+                },
                 text: text.into(),
                 detail: format!(
                     "{}{}",
-                    if step.ai { AI } else { "" },
+                    if allow { AI } else { "" },
                     step.detail.trim_start_matches(AI)
                 ),
                 done: false,
@@ -212,7 +217,7 @@ fn accept(t: &mut Task) -> Option<String> {
     .into();
     Some(record)
 }
-fn instruction(
+pub(crate) fn instruction(
     t: &mut Task,
     index: usize,
     extra: &str,
@@ -262,6 +267,43 @@ fn muted(ui: &mut Ui, s: impl Into<String>) {
 }
 fn heading(ui: &mut Ui, s: impl Into<String>) {
     ui.label(bold(s, 18.));
+}
+fn divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
+    ui.painter()
+        .hline(rect.x_range(), rect.center().y, (1., LINE));
+}
+fn status_color(status: &str) -> Color32 {
+    if status.contains("阻塞") || status.contains("受阻") {
+        RUST
+    } else if status.contains("待我确认") || status.contains("验收") {
+        TEAL
+    } else {
+        BLUE
+    }
+}
+fn fact(ui: &mut Ui, label: &str, text: &str, emphasis: bool) {
+    if text.trim().is_empty() {
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(vec2(76., 22.), Layout::top_down(Align::Min), |ui| {
+            ui.set_min_width(76.);
+            muted(ui, label);
+        });
+        ui.add(
+            Label::new(if emphasis {
+                bold(text, 16.)
+            } else {
+                RichText::new(text).size(16.).color(if label == "当前状态" {
+                    status_color(text)
+                } else {
+                    INK
+                })
+            })
+            .wrap(),
+        );
+    });
 }
 fn block(ui: &mut Ui, fill: Color32, f: impl FnOnce(&mut Ui)) {
     Frame::new()
@@ -314,11 +356,11 @@ impl Anchor {
         let mut nav = None;
         let mut change = None;
         CentralPanel::default()
-            .frame(Frame::new().fill(Color32::WHITE))
+            .frame(Frame::new().fill(WHITE))
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = vec2(10., 10.);
+                ui.spacing_mut().item_spacing = vec2(8., 0.);
                 ui.visuals_mut().override_text_color = Some(INK);
-                ui.visuals_mut().extreme_bg_color = Color32::WHITE;
+                ui.visuals_mut().extreme_bg_color = WHITE;
                 Frame::new()
                     .inner_margin(Margin::symmetric(24, 16))
                     .show(ui, |ui| {
@@ -326,18 +368,26 @@ impl Anchor {
                             if secondary(ui, "返回首页") {
                                 nav = Some(Action::Home)
                             }
-                            ui.add_space(6.);
-                            ui.add_sized(
-                                [ui.available_width() - 320., 40.],
-                                Label::new(bold(&task.title, 22.))
-                                    .truncate()
-                                    .halign(Align::LEFT),
+                            ui.add_space(8.);
+                            // add_sized centers short labels inside their slot; keep the title beside Back.
+                            let width = (ui.available_width() - 272.).max(60.);
+                            ui.allocate_ui_with_layout(
+                                vec2(width, 40.),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.add(Label::new(bold(&task.title, 24.)).truncate())
+                                        .on_hover_text(&task.title);
+                                },
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui
                                     .add(
-                                        Button::new(RichText::new("删除工作").color(WARN))
-                                            .frame(false),
+                                        Button::new(
+                                            RichText::new("删除工作").size(15.).color(RUST),
+                                        )
+                                        .min_size(vec2(84., 40.))
+                                        .frame(true)
+                                        .stroke(Stroke::new(1_f32, RUST)),
                                     )
                                     .on_hover_cursor(CursorIcon::PointingHand)
                                     .clicked()
@@ -353,20 +403,22 @@ impl Anchor {
                             });
                         });
                     });
-                let width = ui.available_width() * 0.43;
+                divider(ui);
+                ui.spacing_mut().item_spacing = vec2(8., 8.);
+                let width = crate::theme::support_width(ui.available_width());
                 SidePanel::left(Id::new(("work_chat", id)))
                     .exact_width(width)
                     .resizable(false)
-                    .show_separator_line(false)
-                    .frame(Frame::new().fill(PALE).inner_margin(28))
+                    .show_separator_line(true)
+                    .frame(Frame::new().fill(PALE).inner_margin(24))
                     .show_inside(ui, |ui| {
                         self.work.chat(ui, ctx, &task, &self.config, &mut nav);
                     });
                 CentralPanel::default()
                     .frame(
                         Frame::new()
-                            .fill(Color32::WHITE)
-                            .inner_margin(Margin::symmetric(30, 22)),
+                            .fill(WHITE)
+                            .inner_margin(Margin::symmetric(24, 24)),
                     )
                     .show_inside(ui, |ui| {
                         let mut scroll = ScrollArea::vertical()
@@ -378,9 +430,11 @@ impl Anchor {
                         }
                         scroll.show(ui, |ui| {
                             ui.set_width(ui.available_width() - 12.);
+                            self.work.progress(ui, &task, &mut change);
+                            ui.add_space(8.);
                             self.work_connection(ui, &task);
                             self.work.right(ui, &task, &mut change);
-                            ui.separator();
+                            divider(ui);
                             ui.push_id(id, |ui| {
                                 ui.collapsing("跟进提醒", |ui| self.work_bindings(ui, id));
                             });
@@ -464,35 +518,38 @@ impl Anchor {
 
 impl Workspace {
     fn chat(&mut self, ui: &mut Ui, ctx: &Context, t: &Task, c: &Config, nav: &mut Option<Action>) {
+        let busy = self.pending.is_some();
+        let configured = !c.endpoint.trim().is_empty();
         heading(ui, "讨论这项工作");
         muted(ui, "只使用本项工作的内容和最近 8 轮对话。");
-        let available = (ui.available_height() - 205.).max(120.);
+        ui.add_space(8.);
+        let available = (ui.available_height() - 204.).max(92.);
+        let mut focus_input = false;
         ScrollArea::vertical()
             .id_salt(("exchange", t.id))
             .max_height(available)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width() - 12.);
-                ui.add_space(14.);
-                if self.pending.is_some() {
-                    block(ui, Color32::WHITE, |ui| {
-                        ui.label(&self.input);
-                    });
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        muted(ui, "正在整理建议…");
+                if busy {
+                    block(ui, WHITE, |ui| {
+                        muted(ui, "你");
+                        ui.label(RichText::new(&self.input).size(16.));
                     });
                 } else if let Some((q, a)) = &self.exchange {
-                    block(ui, Color32::WHITE, |ui| {
+                    block(ui, WHITE, |ui| {
                         muted(ui, "你");
-                        ui.label(q);
+                        ui.label(RichText::new(q).size(16.));
                     });
                     ui.add_space(8.);
-                    ui.label(bold("Anchor", 16.).color(TEAL));
-                    ui.label(a);
+                    ui.label(bold("Anchor", 16.));
+                    ui.label(RichText::new(a).size(16.));
                 } else {
-                    ui.label(bold("接下来，先解决什么？", 19.));
+                    divider(ui);
+                    ui.add_space(8.);
+                    ui.label(bold("接下来，先解决什么？", 16.));
                     muted(ui, "可以补充刚收到的反馈，或让 AI 调整右侧步骤。");
+                    ui.add_space(4.);
                     for suggestion in [
                         "现在有什么进展可以汇报？",
                         "哪些步骤能先交给 AI？",
@@ -500,48 +557,74 @@ impl Workspace {
                     ] {
                         if secondary(ui, suggestion) {
                             self.input = suggestion.into();
+                            focus_input = true;
                         }
                     }
                 }
                 if self.preview.is_some() {
-                    ui.colored_label(TEAL, "右侧有待确认的调整。");
+                    ui.add_space(8.);
+                    ui.label(bold("右侧有待确认的调整。", 14.));
                 }
                 if !self.feedback.is_empty() {
-                    ui.colored_label(WARN, &self.feedback);
+                    ui.label(bold(&self.feedback, 14.).color(RUST));
                 }
             });
-        ui.add_enabled_ui(self.pending.is_none(), |ui| {
+        divider(ui);
+        let label = ui.label(bold("补充进展或提问", 14.));
+        ui.add_enabled_ui(!busy, |ui| {
             ScrollArea::vertical()
-                .id_salt("composer")
+                .id_salt(("composer", t.id))
                 .max_height(100.)
                 .show(ui, |ui| {
-                    ui.add(
-                        TextEdit::multiline(&mut self.input)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(3)
-                            .margin(12)
-                            .hint_text("补充进展、讨论下一步，或调整步骤…"),
-                    );
+                    let input = ui
+                        .add(
+                            TextEdit::multiline(&mut self.input)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(3)
+                                .margin(12)
+                                .hint_text(
+                                    RichText::new("补充进展、讨论下一步，或调整步骤…")
+                                        .size(15.)
+                                        .color(MUTED),
+                                ),
+                        )
+                        .labelled_by(label.id);
+                    if focus_input {
+                        input.request_focus();
+                    }
+                    if input.has_focus() {
+                        ui.painter().rect_stroke(
+                            input.rect.shrink(1.),
+                            6,
+                            Stroke::new(2_f32, TEAL),
+                            StrokeKind::Inside,
+                        );
+                    }
                 });
         });
         ui.horizontal_wrapped(|ui| {
-            if self.pending.is_some() {
+            if busy {
+                ui.spinner();
+                ui.label(bold("正在整理建议…", 14.).color(BLUE));
                 if secondary(ui, "停止等待") {
                     self.pending = None;
                 }
-            } else if c.endpoint.trim().is_empty() {
+            } else if !configured {
                 if primary(ui, "配置模型服务") {
                     self.model_settings = true;
                     *nav = Some(Action::Settings);
                 }
                 muted(ui, "可直接编辑右侧步骤。");
-            } else if primary(ui, "发送") {
+            } else if ui
+                .add_enabled_ui(!self.input.trim().is_empty(), |ui| primary(ui, "发送"))
+                .inner
+            {
                 self.send(t, c, ctx);
             }
         });
     }
 
-    fn right(&mut self, ui: &mut Ui, t: &Task, change: &mut Option<Change>) {
+    fn progress(&mut self, ui: &mut Ui, t: &Task, change: &mut Option<Change>) {
         let done = t.steps.iter().filter(|s| s.done).count();
         ui.horizontal(|ui| {
             heading(ui, "工作进度");
@@ -552,17 +635,22 @@ impl Workspace {
                 }
             });
         });
-        ui.add(
-            ProgressBar::new(done as f32 / t.steps.len().max(1) as f32)
-                .fill(TEAL)
-                .desired_height(6.),
-        );
+        if !t.steps.is_empty() {
+            let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.), Sense::hover());
+            ui.painter().rect_filled(track, 3, LINE);
+            if done > 0 {
+                let width = track.width() * done as f32 / t.steps.len() as f32;
+                ui.painter()
+                    .rect_filled(Rect::from_min_size(track.min, vec2(width, 6.)), 3, TEAL);
+            }
+            ui.add_space(8.);
+        }
         if let Some(d) = &mut self.details {
-            field(ui, "工作名称", &mut d.title);
-            field(ui, "背景", &mut d.why);
-            field(ui, "当前状态", &mut d.status);
-            field(ui, "下一步", &mut d.next);
-            field(ui, "汇报节点", &mut d.report_at);
+            labeled_field(ui, "工作名称", &mut d.title, "用一句话说明目标");
+            labeled_field(ui, "背景", &mut d.why, "已有材料与限制");
+            labeled_field(ui, "当前状态", &mut d.status, "当前进展或等待条件");
+            labeled_field(ui, "下一步", &mut d.next, "接下来要做什么");
+            labeled_field(ui, "汇报节点", &mut d.report_at, "拿到什么结果后可以汇报");
             let mut cancel = false;
             ui.horizontal(|ui| {
                 if ui
@@ -583,29 +671,39 @@ impl Workspace {
                 self.details = None
             }
         } else {
-            if !t.status.is_empty() {
-                muted(ui, format!("当前状态    {}", t.status));
-            }
-            if !t.why.is_empty() {
-                muted(ui, &t.why);
-            }
-            if !t.next.is_empty() {
-                ui.label(format!("下一步    {}", t.next));
-            }
-            if !t.report_at.is_empty() {
-                ui.colored_label(TEAL, format!("汇报节点    {}", t.report_at));
-            }
+            fact(ui, "当前状态", &t.status, false);
+            fact(ui, "背景", &t.why, false);
+            fact(ui, "下一步", &t.next, true);
+            fact(ui, "汇报节点", &t.report_at, false);
         }
+    }
+
+    fn right(&mut self, ui: &mut Ui, t: &Task, change: &mut Option<Change>) {
+        let done = t.steps.iter().filter(|s| s.done).count();
         if let Some(p) = &self.preview {
             let mut discard = false;
             block(ui, TINT, |ui| {
-                heading(ui, "建议调整");
+                ui.label(bold("建议调整", 18.).color(TEAL));
                 let d = &p.draft;
                 if d.next != t.next {
-                    ui.label(format!("下一步    {}", d.next));
+                    fact(
+                        ui,
+                        "下一步",
+                        if d.next.is_empty() { "清空" } else { &d.next },
+                        true,
+                    );
                 }
                 if d.report_at != t.report_at {
-                    ui.label(format!("汇报节点    {}", d.report_at));
+                    fact(
+                        ui,
+                        "汇报节点",
+                        if d.report_at.is_empty() {
+                            "清空"
+                        } else {
+                            &d.report_at
+                        },
+                        false,
+                    );
                 }
                 if d.steps != t.steps {
                     muted(ui, "替换本轮未完成的步骤，已完成的步骤保留。");
@@ -646,7 +744,7 @@ impl Workspace {
         ui.add_space(8.);
         self.steps(ui, t, change);
         ui.add_space(8.);
-        ui.separator();
+        divider(ui);
         heading(ui, "工作总结");
         if done > 0 {
             ui.label(format!(
@@ -667,7 +765,7 @@ impl Workspace {
         }
         if let Some(outcome) = &mut self.finish {
             if done < t.steps.len() {
-                ui.colored_label(WARN, "仍有未完成的步骤。确认后将结束整项工作。");
+                ui.colored_label(RUST, "仍有未完成的步骤。确认后将结束整项工作。");
             }
             multi(ui, outcome, 3);
             let mut cancel = false;
@@ -700,11 +798,14 @@ impl Workspace {
     fn execution(&mut self, ui: &mut Ui, t: &Task, change: &mut Option<Change>) {
         let Some(i) = t.execution.step() else { return };
         block(ui, PALE, |ui| {
-            ui.label(bold(format!("步骤 {}    {}", i + 1, t.execution.status()), 16.).color(TEAL));
+            ui.label(
+                bold(format!("步骤 {}    {}", i + 1, t.execution.status()), 16.)
+                    .color(status_color(t.execution.status())),
+            );
             if let Some(step) = t.steps.get(i) {
                 ui.label(&step.text);
             }
-            ui.label(t.execution.summary());
+            ui.label(RichText::new(t.execution.summary()).size(16.).color(INK));
             if t.execution.review().is_some() {
                 if let Some(extra) = &mut self.supplement {
                     muted(
@@ -752,16 +853,19 @@ impl Workspace {
         let running = t.execution.step();
         ui.horizontal(|ui| {
             heading(ui, "本轮步骤");
-            if quiet(ui, "添加步骤") {
-                self.editor = Some(Editor::default());
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary(ui, "添加步骤") {
+                    self.editor = Some(Editor::default());
+                }
+            });
         });
         if t.steps.is_empty() {
             muted(ui, "可以手动添加，也可以在左侧讨论后采用建议。");
         }
         for (i, step) in t.steps.iter().enumerate() {
             ui.push_id(i, |ui| {
-                ui.separator();
+                divider(ui);
+                ui.add_space(4.);
                 let mut done = step.done;
                 ui.horizontal_top(|ui| {
                     if ui
@@ -771,27 +875,44 @@ impl Workspace {
                         *change = Some(Change::Toggle(i));
                     }
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.;
                         ui.set_width(ui.available_width() - 6.);
                         let label = bold(&step.text, 16.);
                         ui.label(if step.done {
-                            label.strikethrough().color(MUTED)
+                            RichText::new(&step.text)
+                                .size(16.)
+                                .strikethrough()
+                                .color(MUTED)
                         } else {
                             label
                         });
-                        if !step.detail.is_empty() {
-                            muted(ui, &step.detail);
+                        let detail = step.detail.trim_start_matches(AI).trim();
+                        if !detail.is_empty() {
+                            muted(ui, detail);
                         }
                         if running == Some(i) {
-                            ui.colored_label(TEAL, t.execution.status());
+                            ui.label(
+                                bold(t.execution.status(), 14.)
+                                    .color(status_color(t.execution.status())),
+                            );
                         } else {
                             ui.horizontal_wrapped(|ui| {
+                                if !step.done
+                                    && running.is_none()
+                                    && step.delegate.unwrap_or_else(|| step.detail.starts_with(AI))
+                                {
+                                    ui.label(bold("可交给 AI", 14.).color(TEAL));
+                                }
                                 if !step.done && running.is_none() && secondary(ui, "复制步骤指令")
                                 {
                                     *change = Some(Change::Copy(i, String::new()));
                                 }
                                 if quiet(ui, "编辑") {
                                     let mut edit = step.clone();
-                                    let ai = edit.detail.starts_with(AI);
+                                    let ai = edit.delegate.unwrap_or_else(|| {
+                                        edit.detail.starts_with(AI)
+                                            || crate::opportunities::local(t, Some(i)).is_some()
+                                    });
                                     edit.detail = edit.detail.trim_start_matches(AI).into();
                                     self.editor = Some(Editor {
                                         index: Some(i),
@@ -830,41 +951,46 @@ impl Workspace {
         {
             self.edit_step(ui, t, change);
         }
-        ui.separator();
+        divider(ui);
         ui.horizontal(|ui| {
             heading(ui, "下一轮");
-            if quiet(ui, "添加后续步骤") {
-                self.editor = Some(Editor {
-                    future: true,
-                    ..Default::default()
-                });
-            }
-        });
-        for (i, item) in t.later.iter().enumerate() {
-            ui.label(item);
-            ui.horizontal(|ui| {
-                if quiet(ui, "放回本轮") {
-                    let mut draft = t.clone();
-                    let (text, detail) = item.split_once('｜').unwrap_or((item, ""));
-                    draft.steps.push(Step {
-                        text: text.into(),
-                        detail: detail.into(),
-                        done: false,
-                    });
-                    draft.later.remove(i);
-                    *change = Some(Change::Save(draft));
-                }
-                if quiet(ui, "编辑后续步骤") {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if quiet(ui, "添加后续步骤") {
                     self.editor = Some(Editor {
-                        index: Some(i),
                         future: true,
-                        step: Step {
-                            text: item.clone(),
-                            ..Default::default()
-                        },
                         ..Default::default()
                     });
                 }
+            });
+        });
+        for (i, item) in t.later.iter().enumerate() {
+            ui.push_id(("later", i), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(item);
+                    if quiet(ui, "放回本轮") {
+                        let mut draft = t.clone();
+                        let (text, detail) = item.split_once('｜').unwrap_or((item, ""));
+                        draft.steps.push(Step {
+                            text: text.into(),
+                            detail: detail.into(),
+                            delegate: None,
+                            done: false,
+                        });
+                        draft.later.remove(i);
+                        *change = Some(Change::Save(draft));
+                    }
+                    if quiet(ui, "编辑后续步骤") {
+                        self.editor = Some(Editor {
+                            index: Some(i),
+                            future: true,
+                            step: Step {
+                                text: item.clone(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+                    }
+                })
             });
         }
         if self.editor.as_ref().is_some_and(|e| e.future) {
@@ -875,10 +1001,12 @@ impl Workspace {
         let Some(edit) = &mut self.editor else { return };
         let mut cancel = false;
         block(ui, PALE, |ui| {
-            field(ui, "步骤名称", &mut edit.step.text);
+            labeled_field(ui, "步骤名称", &mut edit.step.text, "输入具体动作");
             if !edit.future {
-                field(ui, "说明", &mut edit.step.detail);
-                ui.checkbox(&mut edit.ai, "可交给 AI");
+                labeled_field(ui, "说明", &mut edit.step.detail, "材料、产物和停止条件");
+                if ui.checkbox(&mut edit.ai, "可交给 AI").changed() {
+                    edit.step.delegate = Some(edit.ai);
+                }
             }
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -889,7 +1017,13 @@ impl Workspace {
                 {
                     let mut draft = t.clone();
                     let mut s = edit.step.clone();
-                    if edit.ai {
+                    if edit.ai
+                        && (s.delegate == Some(true)
+                            || edit
+                                .index
+                                .and_then(|i| t.steps.get(i))
+                                .is_some_and(|s| s.detail.starts_with(AI)))
+                    {
                         s.detail = format!("{AI}{}", s.detail);
                     }
                     if edit.future {

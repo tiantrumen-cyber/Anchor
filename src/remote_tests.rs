@@ -170,12 +170,18 @@ fn desktop_flow(config: &Path) {
         }
         for _ in 0..120 {
             let out = frame(a, vec![]);
-            if let Some(pos) = out.shapes.iter().find_map(|s| match &s.shape {
-                epaint::Shape::Text(t) if t.galley.text().contains(name) => {
-                    Some(t.pos + t.galley.size() * 0.5)
-                }
-                _ => None,
-            }) {
+            // Prefer the exact button text when a hint mentions the same action.
+            if let Some((_, pos)) = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    epaint::Shape::Text(t) if t.galley.text().contains(name) => {
+                        Some((t.galley.text() != name, t.pos + t.galley.size() * 0.5))
+                    }
+                    _ => None,
+                })
+                .min_by_key(|(partial, _)| *partial)
+            {
                 return pos;
             }
             std::thread::sleep(std::time::Duration::from_millis(35));

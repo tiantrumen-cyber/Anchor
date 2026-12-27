@@ -1,4 +1,4 @@
-# Anchor 0.5  项目架构
+# Anchor 0.6 项目架构
 
 [独立架构图](../design/Architecture.svg) · [操作说明](../README.md)
 
@@ -14,9 +14,10 @@
 
 | 模块 | 实现 | 职责 |
 | --- | --- | --- |
-| 桌面界面 | ui、work、dialogs、discussion | 首页、行内引导、独立工作页、设置与建议预览 |
+| 桌面界面 | theme、ui、work、dialogs、discussion | 首页、行内引导、独立工作页、设置与建议预览 |
 | 应用协调 | main、desk、services、execution | 分派 Action，校验变更，保存后更新视图 |
 | 本地规划 | model、planner | 任务和阶段条件、领导追问、等待依赖、超过四项提示 |
+| 首页交付建议 | opportunities、opportunity_scan | 本地筛选、按需请求 DSH、核对候选编号和原始步骤、显式复制交付指令 |
 | AI 内核 | dsh、plugins/dsh/planner.yml | 每轮启动隔离的 SDK 会话，经 stdio JSON-RPC 提交提示、等待结果并关闭 |
 | 模型协议 | relay、providers、credentials | 单次回环地址和临时令牌，适配 Chat Completions 与 Anthropic Messages，Windows 凭据管理器保管密钥 |
 | 外部进展 | integrations、herdr、plugins | Skill、MCP、文件收件箱和只读面板预览 |

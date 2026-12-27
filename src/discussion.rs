@@ -1,6 +1,7 @@
 //! Sending a message requests a proposal. Only confirmation changes the board.
 use super::*;
 use crate::dialogs::{multi, primary, quiet, secondary};
+use crate::theme::{BLUE, INK, LINE, MUTED, PALE, RUST, TEAL, TINT};
 use serde::{Deserialize, Serialize};
 
 const SYSTEM: &str = r#"你是 Anchor 今日计划助手。和用户讨论今天的取舍，使用简洁中文。
@@ -139,78 +140,178 @@ impl Discussion {
     }
 }
 
+fn title(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text)
+        .font(FontId::new(size, FontFamily::Name("Bold".into())))
+        .color(INK)
+}
+
+fn note(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).size(14.).color(MUTED));
+}
+
+fn plan_row(ui: &mut Ui, index: usize, task: &Task, tag: &str, emphasis: bool) {
+    ui.horizontal_top(|ui| {
+        ui.label(title(format!("{}.", index + 1), 16.).color(if emphasis { TEAL } else { MUTED }));
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.;
+            let label = format!("{}{}", task.title, tag);
+            ui.add(
+                Label::new(if emphasis {
+                    title(label, 16.).color(TEAL)
+                } else {
+                    RichText::new(label).size(16.).color(INK)
+                })
+                .wrap(),
+            );
+            if tag.is_empty() && !task.status.is_empty() {
+                note(ui, &task.status);
+            }
+        });
+    });
+}
+
 impl Anchor {
     pub(crate) fn discuss_ui(&mut self, ui: &mut Ui, ctx: &Context) {
         let board = &self.board;
         let state = &mut self.discussion;
         state.poll(board);
+        let count = ready(board).count();
+        let busy = state.pending.is_some();
+        ui.spacing_mut().item_spacing = vec2(8., 8.);
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("今日已安排 {} 项", ready(board).count()));
-            if !state.turns.is_empty() && state.pending.is_none() && quiet(ui, "重新讨论") {
+            ui.label(title(format!("今日已安排 {count} 项"), 18.));
+            if !state.turns.is_empty() && !busy && quiet(ui, "重新讨论") {
                 *state = Discussion::default();
             }
         });
+        if state.turns.is_empty() && !busy {
+            if count > 0 {
+                ui.add_space(4.);
+                for (i, t) in ready(board).take(4).enumerate() {
+                    plan_row(
+                        ui,
+                        i,
+                        t,
+                        if board.current == t.id {
+                            "  ·  今日重点"
+                        } else {
+                            ""
+                        },
+                        board.current == t.id,
+                    );
+                }
+                if count > 4 {
+                    note(ui, format!("另有 {} 项，可在首页查看。", count - 4));
+                }
+            } else if board.tasks.iter().any(|t| !t.done) {
+                note(ui, "今天还没有安排，可以从未完成的工作中选出重点。");
+            }
+            ui.add_space(8.);
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
+            ui.painter()
+                .hline(rect.x_range(), rect.center().y, (1., LINE));
+            ui.add_space(8.);
+        }
         if self.config.endpoint.trim().is_empty() {
-            ui.label("连接模型后，可以一起讨论优先级和时间安排。你仍然可以返回列表拖动排序。");
-            if primary(ui, "配置模型服务") {
+            ui.label(title("与 AI 讨论前，先连接模型", 18.));
+            ui.label(
+                RichText::new(
+                    "连接模型后，可以一起讨论优先级和时间安排。你仍然可以返回列表拖动排序。",
+                )
+                .size(16.)
+                .color(INK),
+            );
+            ui.add_space(4.);
+            let mut configure = false;
+            let mut manual = false;
+            ui.horizontal_wrapped(|ui| {
+                configure = primary(ui, "配置模型服务");
+                manual = secondary(ui, "手动调整计划");
+            });
+            if configure {
                 self.act(Action::Settings);
                 self.tab = 1;
-            }
-            if secondary(ui, "手动调整计划") {
+            } else if manual {
                 self.act(Action::Home);
             }
             return;
         }
         if !board.tasks.iter().any(|t| !t.done) {
-            ui.label("还没有待办。先添加一个工作，再和 AI 讨论如何安排。");
+            ui.label(
+                RichText::new("还没有待办。先添加一个工作，再和 AI 讨论如何安排。")
+                    .size(16.)
+                    .color(INK),
+            );
             if primary(ui, "添加工作") {
                 self.act(Action::Home);
             }
             return;
         }
-        if state.turns.is_empty() {
-            ui.label("告诉 AI 你的时间限制、优先级，或想推迟的工作。确认前不会修改计划。");
-            ui.small("发送时会附上工作偏好、未完成工作摘要和最近 6 轮对话。");
-        } else {
-            if let Some((question, answer)) = state.turns.last() {
-                ui.strong(question);
-                ui.label(&answer.reply);
-            }
+        if busy {
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.label(title("正在整理计划…", 16.).color(BLUE));
+                if quiet(ui, "停止等待") {
+                    state.pending = None;
+                }
+            });
+            ui.add_enabled_ui(false, |ui| multi(ui, &mut state.input, 2));
+            return;
+        }
+        if let Some((question, answer)) = state.turns.last() {
+            Frame::new()
+                .fill(PALE)
+                .inner_margin(16)
+                .corner_radius(12)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    note(ui, "你");
+                    ui.label(RichText::new(question).size(16.).color(INK));
+                });
+            ui.add_space(8.);
+            ui.label(title("Anchor", 16.).color(TEAL));
+            ui.label(RichText::new(&answer.reply).size(16.).color(INK));
         }
         if !state.error.is_empty() {
-            ui.colored_label(Color32::from_rgb(157, 57, 40), &state.error);
+            ui.label(title(&state.error, 14.).color(RUST));
         }
         if let Some((_, answer)) = state.turns.last().filter(|(_, a)| {
             !a.today.is_empty() && state.pending.is_none() && state.error.is_empty()
         }) {
             let ids = &answer.today;
-            ui.separator();
-            ui.strong("建议顺序");
-            for (index, id) in ids.iter().enumerate() {
-                if let Some(t) = board.tasks.iter().find(|t| t.id == *id) {
-                    let tag = if index == 0 {
-                        "  ·  今日重点"
-                    } else if !t.today {
-                        "  ·  加入今日"
-                    } else {
-                        ""
-                    };
-                    ui.label(format!("{}    {}{}", index + 1, t.title, tag));
-                }
-            }
-            let removed = ready(board)
-                .filter(|t| !ids.contains(&t.id))
-                .map(|t| t.title.as_str())
-                .collect::<Vec<_>>();
-            if !removed.is_empty() {
-                ui.label(format!("移回收件箱    {}", removed.join("、")));
-            }
-            if ids.len() > 4 {
-                ui.colored_label(
-                    Color32::from_rgb(157, 57, 40),
-                    "已超过 4 项，建议适当减少并行工作。",
-                );
-            }
+            ui.add_space(8.);
+            Frame::new()
+                .fill(TINT)
+                .inner_margin(16)
+                .corner_radius(12)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(title("建议顺序", 18.));
+                    for (index, id) in ids.iter().enumerate() {
+                        if let Some(t) = board.tasks.iter().find(|t| t.id == *id) {
+                            let tag = if index == 0 {
+                                "  ·  今日重点"
+                            } else if !t.today {
+                                "  ·  加入今日"
+                            } else {
+                                ""
+                            };
+                            plan_row(ui, index, t, tag, index == 0);
+                        }
+                    }
+                    let removed = ready(board)
+                        .filter(|t| !ids.contains(&t.id))
+                        .map(|t| t.title.as_str())
+                        .collect::<Vec<_>>();
+                    if !removed.is_empty() {
+                        note(ui, format!("移回收件箱    {}", removed.join("、")));
+                    }
+                    if ids.len() > 4 {
+                        ui.label(title("已超过 4 项，建议适当减少并行工作。", 14.).color(RUST));
+                    }
+                });
             if primary(ui, "确认采用计划") {
                 match apply(board, ids) {
                     Ok(next) => {
@@ -225,35 +326,38 @@ impl Anchor {
                 }
                 return;
             }
-            ui.separator();
+            ui.add_space(8.);
         }
-        ui.add_enabled_ui(state.pending.is_none(), |ui| {
-            ui.label(if state.turns.is_empty() {
-                "今天有什么变化？"
-            } else {
-                "继续调整"
-            });
-            multi(ui, &mut state.input, 2);
-        });
-        if state.pending.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("正在整理计划…");
-                if quiet(ui, "停止等待") {
-                    state.pending = None;
-                }
-            });
+        if state.turns.is_empty() {
+            ui.label(title("今天有什么变化？", 18.));
+            ui.label(
+                RichText::new("告诉 AI 你的时间限制、优先级，或想推迟的工作。确认前不会修改计划。")
+                    .size(16.)
+                    .color(INK),
+            );
         } else {
-            let send = if state.turns.last().is_some_and(|(_, p)| !p.today.is_empty())
-                && state.error.is_empty()
-            {
-                secondary(ui, "发送")
-            } else {
-                primary(ui, "发送")
-            };
-            if send {
-                state.send(&self.config, board, ctx);
-            }
+            ui.label(title("继续调整", 18.));
+        }
+        multi(ui, &mut state.input, 2);
+        let has_plan =
+            state.turns.last().is_some_and(|(_, p)| !p.today.is_empty()) && state.error.is_empty();
+        let send = ui
+            .horizontal_wrapped(|ui| {
+                let clicked = ui
+                    .add_enabled_ui(!state.input.trim().is_empty(), |ui| {
+                        if has_plan {
+                            secondary(ui, "发送")
+                        } else {
+                            primary(ui, "发送")
+                        }
+                    })
+                    .inner;
+                note(ui, "发送时会附上工作偏好、未完成工作摘要和最近 6 轮对话。");
+                clicked
+            })
+            .inner;
+        if send {
+            state.send(&self.config, board, ctx);
         }
     }
 }

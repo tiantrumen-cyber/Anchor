@@ -9,6 +9,8 @@ mod herdr;
 mod integrations;
 mod link;
 mod model;
+mod opportunities;
+mod opportunity_scan;
 mod planner;
 mod providers;
 mod relay;
@@ -18,6 +20,7 @@ mod remote_tests;
 mod remote_ui;
 mod services;
 mod storage;
+mod theme;
 mod ui;
 mod work;
 use eframe::egui::*;
@@ -31,6 +34,8 @@ use std::{
 use storage::Store;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    Scan,
+    Handoff(u64, Option<usize>),
     Connect,
     Select(u64),
     Expand(u64),
@@ -62,6 +67,7 @@ pub enum Action {
     Import,
 }
 struct Anchor {
+    opportunities: opportunities::Discovery,
     selected: Option<u64>,
     open_work: Option<u64>,
     work: work::Workspace,
@@ -128,6 +134,7 @@ impl Anchor {
         }
         let _ = fs::create_dir_all(store.root().join("updates"));
         Self {
+            opportunities: Default::default(),
             selected: None,
             open_work: None,
             work: Default::default(),
@@ -240,6 +247,7 @@ impl Anchor {
             || self.config.model != c.model
             || self.config.protocol != c.protocol
         {
+            self.opportunities = Default::default();
             self.discussion = Default::default();
             self.pending = None;
             self.capture = Default::default();
@@ -256,6 +264,7 @@ impl Anchor {
         self.notice.clear();
         let cur = active(&self.board).cloned().unwrap_or_default();
         match &a {
+            Action::Scan | Action::Handoff(..) => return, // Handled with the home view's clipboard context.
             Action::Guide => {
                 self.panel = None;
                 self.selected = None;
@@ -422,6 +431,15 @@ impl eframe::App for Anchor {
         let _ = fs::remove_file(file);
         let mut parts = cmd.split_whitespace();
         let Some(key) = parts.next() else { return };
+        if let Some((w, h)) = match key {
+            "compact-size" => Some((900., 616.)),
+            "wide-size" => Some((1320., 744.)),
+            "default-size" => Some((1160., 794.)),
+            _ => None,
+        } {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(w, h) / ctx.zoom_factor()));
+            return;
+        }
         if let Ok(x) = key.parse::<f32>() {
             let y = parts.next().unwrap().parse().unwrap();
             let pos = pos2(x, y);
@@ -443,6 +461,20 @@ impl eframe::App for Anchor {
                     if self.board == Board::default() {
                         let mut b = Board::seed();
                         b.tasks[0].steps[0].detail = "可交给 AI · 汇总原始表格，标记缺项".into();
+                        b.tasks[3].steps = vec![
+                            Step {
+                                text: "确认环境权限".into(),
+                                ..Default::default()
+                            },
+                            Step {
+                                text: "调研接口验证方法".into(),
+                                ..Default::default()
+                            },
+                        ];
+                        b.tasks[4].steps = vec![Step {
+                            text: "拟定浏览器兼容性测试清单".into(),
+                            ..Default::default()
+                        }];
                         b.tasks[0].report_at = "整理完首轮数据即可汇报初步结果。".into();
                         self.commit(b);
                     }
@@ -461,7 +493,13 @@ impl eframe::App for Anchor {
                 "plan" => Action::Plan,
                 "edit" => Action::Edit(1),
                 "new" => Action::New,
-                "settings" | "remote" => Action::Settings,
+                "settings" | "remote" | "providers" | "preferences" | "data" => Action::Settings,
+                "activity" | "herdr" => Action::Activity,
+                "capture" | "failure" => {
+                    self.act(Action::Home);
+                    self.sample_capture(key == "failure");
+                    return;
+                }
                 "skill" => Action::Activity,
                 "report" => Action::Report,
                 "end" => Action::FinishDay,
@@ -477,9 +515,15 @@ impl eframe::App for Anchor {
                 _ => Action::Home,
             };
             self.act(a);
-            if key == "settings" {
+            if matches!(key, "settings" | "providers") {
                 providers::select(&mut self.settings, 1);
                 self.tab = 1;
+            }
+            if key == "providers" {
+                self.connection.preview_options();
+            }
+            if key == "herdr" || key == "data" {
+                self.tab = 2;
             }
             if key == "remote" {
                 self.tab = 3;
@@ -492,7 +536,7 @@ impl eframe::App for Anchor {
 
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         let sz = ctx.screen_rect().size() * ctx.zoom_factor();
-        let scale = (sz.x / 1240.).min(sz.y / 848.).clamp(0.4, 1.6);
+        let scale = (sz.x / 1240.).min(sz.y / 848.).clamp(0.65, 1.4);
         if (scale - ctx.zoom_factor()).abs() > 0.002 {
             ctx.set_zoom_factor(scale)
         }
@@ -597,26 +641,14 @@ fn setup(ctx: &Context) {
         bold.insert(0, "strong".into())
     }
     fonts.families.insert(FontFamily::Name("Bold".into()), bold);
-    ctx.set_fonts(fonts);
-    ctx.set_visuals(Visuals::light());
-    ctx.all_styles_mut(|s| {
-        s.spacing.button_padding = vec2(14., 8.);
-        s.spacing.item_spacing = vec2(10., 10.);
-        s.spacing.interact_size.y = 32.;
-        s.visuals.window_fill = Color32::WHITE;
-        s.visuals.override_text_color = Some(Color32::from_rgb(32, 45, 43));
-        s.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(232, 239, 234);
-        for id in s.text_styles.values_mut() {
-            id.size = id.size.max(15.)
-        }
-    });
+    theme::install(ctx, fonts);
 }
 fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap();
     let viewport = ViewportBuilder::default()
         .with_title("Anchor · 今日工作台")
-        .with_inner_size([1000., 684.])
-        .with_min_inner_size([740., 506.])
+        .with_inner_size([1160., 794.])
+        .with_min_inner_size([900., 616.])
         .with_icon(icon);
     eframe::run_native(
         "Anchor",
