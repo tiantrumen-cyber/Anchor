@@ -1,1 +1,65 @@
-# Anchor
+# Anchor 0.5.0
+
+Windows x64 工作台，Rust + egui。安装包包含 DSH 会话内核。全新工作区为空，升级保留已有数据。设计依据见 [产品基线](docs/PRODUCT.md) 和 [架构](docs/ARCHITECTURE.md)。
+
+0.5.0 增加远程 Herdr 面板选择、Codex 会话绑定和 SSH 阶段回报同步。更新时先退出正在运行的 Anchor，安装到原目录即可保留工作区。
+
+![Anchor 首页 · 演示数据](docs/screens/today.png)
+
+[独立工作页](docs/screens/work.png) · [远程连接设置](docs/screens/remote.png) · [MIT 许可证](LICENSE)
+
+## 第一次使用
+
+1. 直接在工作台输入工作要求，按 Enter 添加。未配置模型时先保存原话。也可先点击「连接模型」或「设置 → 模型服务」，选择供应商、填写模型和密钥、测试连接并保存。小米 Token Plan 中国区请选择对应套餐。密钥存入 Windows 凭据管理器。
+2. 配置模型后，添加工作会发送原话和工作偏好，先显示步骤、可交给 AI 的部分和汇报节点。可以采用、返回修改或只记录原话。首次引导在真实页面内，可跳过，也可从工作偏好重新开启。
+3. 首页按优先级从上到下排列所有未完成工作。拖动、点击上下箭头，或选中后用 Alt + 上下方向键排序。「调整安排」可根据今天的变化生成建议，确认后才采用。首页摘要依照本地排序、步骤、执行和跟进信息生成，不会自动调用模型。
+4. 点击一行打开步骤侧栏，按「展开」进入独立工作页。左侧可讨论如何拆解、哪些结论可以先汇报。右侧展示步骤、当前进度、汇报节点和总结，AI 提议的修改需手动采用。每项工作独立保存对话，单项请求包含本工作信息和最近八轮，重新进入不显示过往聊天。全局调整使用工作偏好、未完成工作摘要和最近六轮全局讨论。
+5. 「已完成」可查看确认记录、生成周报和重新打开工作。「收工」可生成当天回顾。删除工作需确认，会清除本地该项对话、步骤、执行关联和备份中的该项。已确认成果、原始回报文件、外部会话及导出文件保留。外部 AI 不会随删除自动停止。
+
+## 连接远程 Herdr 中的 Codex
+
+1. 在 Windows 终端确认 `ssh gpu-lab` 能免交互登录，且你已经核对过主机密钥。将示例别名替换为自己 SSH 配置里的名称。远端需在非交互 SSH 环境中能运行 `python3`（3.7+）和 `herdr pane list`。使用同一远端账号运行 Herdr、Codex 和 Skill。
+2. 在「设置 → 远程连接」填别名，点「添加并检查连接」。对每台服务器点一次「部署或更新 Skill」。这一步会写入远端 `~/.codex/skills/anchor-report` 和 `~/.anchor/reports`，旧版移入 `~/.codex/anchor-backups`。在远端 Herdr 里新开 Codex 会话。
+3. 打开工作页，在右侧「Codex 会话」下刷新并选中目标面板。一个主会话带多个子会话时，选择主会话。也可保持「自动识别」，第一个通过校验的接手回报会确定绑定。每条指令只粘贴给一个会话。
+4. 点击「复制步骤指令」，粘贴给对应的 Codex。Anchor 不向终端发送按键。收到 started 后，工作页显示服务器、面板号和会话号末八位。之后只接受相同来源、同一会话的连续回报。每项工作同时跟进一个步骤，多项工作可并行。
+5. 远端约每 15 秒同步一次，可展开「Codex 会话」立即同步。收到交付后核对证据，选择「确认验收」「要求补充」或「不采纳」。验收后才勾选步骤并记录成果，下一步默认沿用原会话。更换会话时先处理在途步骤，再解除会话绑定并重新选择。解除本轮关联不会终止外部进程。
+6. 一直显示「待接入」时，检查是否在目标面板使用了更新后的 Skill、是否发出 started、远端是否设置了其他 ANCHOR_INBOX。脚本需要 HERDR_PANE_ID 和 CODEX_THREAD_ID 或 CODEX_SESSION_ID。序号有缺口时从漏掉的序号补发。执行中 24 小时没有进展会显示状态未知。断网后自动重试，重启会继续读取未处理回报。
+
+SSH 只访问已添加的别名。检查连接读取面板元数据，轮询读取匹配本轮的汇报文件。移除连接会保留远端文件。面板号和会话号由回报工具从进程环境读取，可防误贴或错绑，无法防止持有远端账号的人伪造回报。只添加可信服务器。
+
+## 在本机使用 Codex
+
+在「AI 动态 → 接入 Codex」安装内置 [Skill](plugins/codex/anchor-report/SKILL.md)，或复制 [MCP 配置](plugins/dsh/README.md) 到外部客户端。旧版 Skill 可备份并更新。MCP 需 Node.js 22+，桌面端内置 DSH 无需另装 Node。本机每 5 秒检查汇报目录。旧版普通汇报仍在「AI 动态」中处理。仅本机明确点击查看时读取已绑定面板最近的输出。
+
+## 数据与边界
+
+默认保存在 %LOCALAPPDATA%\Anchor，可用 ANCHOR_DATA_DIR 更改。board.json 与 board.previous.json 是本地明文工作快照，需保护目录。settings.json 保存设置和时间线。卸载不会删除数据和凭据。旧 Markdown 交换功能保留，不包含私人聊天和运行关联。导入会替换工作台。此版本不检索或维护 Obsidian 长期记忆。
+
+## 构建与验证
+
+在项目根目录用 Windows MSVC Rust 工具链与 Windows SDK。按下文设定隔离测试目录。首次构建请先运行 `cargo fetch --locked` 下载依赖。打包脚本支持 -Compiler 指定现有 NSIS。
+
+```powershell
+New-Item -ItemType Directory -Force "$pwd\target" | Out-Null
+$env:TEMP = "$pwd\target"
+$env:TMP = $env:TEMP
+$env:ANCHOR_DATA_DIR = "$pwd\target\qa-$([guid]::NewGuid())"
+$env:CODEX_HOME = $env:ANCHOR_DATA_DIR
+$env:ANCHOR_INBOX = "$env:ANCHOR_DATA_DIR\updates"
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging/runtime.ps1
+$env:ANCHOR_DSH_PATH = "$pwd\dist\runtime\deepseek-harness-sdk-runtime-win-x64.exe"
+cargo fmt --check
+cargo test --release --offline --locked
+cargo test --release --offline --locked dialogs::tests::workflows -- --ignored
+node --test plugins/dsh/anchor.test.mjs
+python -B plugins/codex/test_report.py
+# SSH 回环测试需 Windows OpenSSH 和临时测试服务器依赖
+npm.cmd install --prefix target/ssh-qa-deps --cache target/npm-cache --ignore-scripts --omit=optional --no-audit --no-fund --no-save --no-package-lock ssh2@1.17.0
+node packaging/test-remote.cjs --cargo
+cargo build --release --offline --locked --features qa
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging/smoke.ps1 -ExerciseFocus -Replay
+cargo build --release --offline --locked
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows.ps1
+```
+
+QA 回放仅编译在 qa 特性里。正式包必须重新执行无特性的构建。安装包带 /S /PORTABLE /D=绝对路径 可仅解包；/D 必须是最后一个参数。

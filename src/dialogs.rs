@@ -1,0 +1,995 @@
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
+const PALE: Color32 = Color32::from_rgb(245, 247, 248);
+const TINT: Color32 = Color32::from_rgb(228, 244, 240);
+const INK: Color32 = Color32::from_rgb(23, 43, 51);
+const TEAL: Color32 = Color32::from_rgb(8, 119, 111);
+const RUST: Color32 = Color32::from_rgb(164, 69, 44);
+const MUTED: Color32 = Color32::from_rgb(81, 99, 107);
+const LINE: Color32 = Color32::from_rgb(217, 226, 228);
+
+fn strong(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text)
+        .font(FontId::new(size, FontFamily::Name("Bold".into())))
+        .color(INK)
+}
+fn note(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).size(14.).color(MUTED));
+}
+fn section(ui: &mut Ui, text: impl Into<String>) {
+    ui.add_space(5.);
+    ui.label(strong(text, 16.));
+}
+fn rule(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.), Sense::hover());
+    ui.painter()
+        .hline(rect.x_range(), rect.center().y, (1., LINE));
+}
+fn focus_ring(ui: &Ui, r: &Response) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(
+            r.rect.expand(2.),
+            10,
+            Stroke::new(2_f32, TEAL),
+            StrokeKind::Outside,
+        );
+        if r.gained_focus() && !ui.clip_rect().contains_rect(r.rect.expand(5.)) {
+            r.scroll_to_me(Some(Align::Center));
+        }
+    }
+}
+fn action(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) -> bool {
+    let outline = fill == Color32::WHITE;
+    let hover = if fill == TEAL {
+        Color32::from_rgb(5, 99, 92)
+    } else if fill == RUST {
+        Color32::from_rgb(141, 52, 33)
+    } else if ink == RUST {
+        Color32::from_rgb(255, 240, 235)
+    } else if outline {
+        PALE
+    } else {
+        TINT
+    };
+    let response = ui
+        .scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            for (state, bg) in [
+                (&mut widgets.inactive, fill),
+                (&mut widgets.hovered, hover),
+                (&mut widgets.active, hover.gamma_multiply(0.94)),
+            ] {
+                state.weak_bg_fill = bg;
+                state.expansion = 0.;
+                state.bg_stroke = if outline {
+                    Stroke::new(1_f32, if bg == fill { LINE } else { MUTED })
+                } else {
+                    Stroke::NONE
+                };
+            }
+            let label = if ink == Color32::WHITE || fill == TINT {
+                strong(text, 15.)
+            } else {
+                RichText::new(text).size(15.)
+            };
+            ui.add(
+                Button::new(label.color(ink))
+                    .frame(true)
+                    .min_size(vec2(44., 38.))
+                    .corner_radius(8),
+            )
+        })
+        .inner
+        .on_hover_cursor(CursorIcon::PointingHand);
+    focus_ring(ui, &response);
+    #[cfg(test)]
+    tests::track(text, &response);
+    response.clicked()
+}
+pub(crate) fn primary(ui: &mut Ui, text: &str) -> bool {
+    action(ui, text, TEAL, Color32::WHITE)
+}
+pub(crate) fn secondary(ui: &mut Ui, text: &str) -> bool {
+    action(ui, text, Color32::WHITE, INK)
+}
+pub(crate) fn quiet(ui: &mut Ui, text: &str) -> bool {
+    action(ui, text, Color32::TRANSPARENT, TEAL)
+}
+
+pub(crate) fn labeled_field(ui: &mut Ui, name: &str, s: &mut String, hint: &str) -> Response {
+    ui.horizontal(|ui| {
+        let label = ui.add_sized(
+            [112., 40.],
+            Label::new(RichText::new(name).size(15.).color(MUTED)).halign(Align::LEFT),
+        );
+        let r = ui
+            .add(
+                TextEdit::singleline(s)
+                    .margin(Margin::symmetric(12, 9))
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+        focus_ring(ui, &r);
+        #[cfg(test)]
+        tests::track(name, &r);
+        r
+    })
+    .inner
+}
+pub(crate) fn field(ui: &mut Ui, name: &str, s: &mut String) {
+    labeled_field(ui, name, s, "");
+}
+pub(crate) fn multi(ui: &mut Ui, s: &mut String, n: usize) {
+    let r = ui.add(
+        TextEdit::multiline(s)
+            .margin(12)
+            .desired_rows(n)
+            .desired_width(f32::INFINITY),
+    );
+    focus_ring(ui, &r);
+}
+impl Anchor {
+    fn tabs(&mut self, ui: &mut Ui, labels: &[&str]) {
+        ui.horizontal_wrapped(|ui| {
+            for (n, label) in labels.iter().enumerate() {
+                let active = self.tab == n;
+                if action(
+                    ui,
+                    label,
+                    if active { TINT } else { Color32::TRANSPARENT },
+                    if active { TEAL } else { MUTED },
+                ) {
+                    self.tab = n;
+                    self.notice.clear();
+                }
+            }
+        });
+        rule(ui);
+    }
+    pub fn dialog(&mut self, ctx: &Context) {
+        let Some(a) = self.panel.clone() else { return };
+        let title = match &a {
+            Action::Discuss => "与 AI 调整今日计划",
+            Action::Plan => "调整今日计划",
+            Action::Inbox => "收件箱",
+            Action::New => "新任务",
+            Action::Edit(_) => "任务详情",
+            Action::Prompt => "给 Codex 的提示词",
+            Action::Activity => "AI 动态",
+            Action::Study => "个人成长",
+            Action::Report => "本周汇报",
+            Action::Done => "成果记录",
+            Action::Project(p) => p.as_str(),
+            Action::Settings => "我的工作区",
+            Action::Submit => "工作参谋",
+            Action::FinishDay => "收工回顾",
+            Action::Finish => "结束本轮",
+            Action::Clear => "清空工作记录？",
+            Action::Import => "导入工作台？",
+            _ => return,
+        };
+        let id = Id::new(("page", std::mem::discriminant(&a), title));
+        let page = CentralPanel::default()
+            .frame(Frame::NONE.fill(Color32::WHITE))
+            .show(ctx, |ui| {
+                let pad = ((ui.available_width() - 780.) / 2.).max(32.) as i8;
+                Frame::NONE
+                    .inner_margin(Margin::symmetric(pad, 36))
+                    .show(ui, |ui| {
+                        ui.push_id(id, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(10., 10.);
+                            ui.spacing_mut().button_padding = vec2(15., 7.);
+                            ui.visuals_mut().override_text_color = Some(INK);
+                            ui.visuals_mut().extreme_bg_color = PALE;
+                            ui.visuals_mut().selection.stroke = Stroke::new(1.5_f32, TEAL);
+                            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(185, 231, 224);
+                            ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1_f32, MUTED);
+                            ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(1.5_f32, TEAL);
+                            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, LINE);
+                            ui.visuals_mut().widgets.inactive.corner_radius = 7.into();
+                            let close = ui
+                                .horizontal(|ui| {
+                                    ui.add_sized(
+                                        [ui.available_width() - 88., 35.],
+                                        Label::new(strong(title, 24.))
+                                            .truncate()
+                                            .halign(Align::LEFT),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        quiet(ui, "关闭")
+                                    })
+                                    .inner
+                                })
+                                .inner;
+                            match &a {
+                                Action::Settings => {
+                                    self.tabs(ui, &["工作偏好", "模型服务", "数据管理", "远程连接"])
+                                }
+                                Action::Activity => {
+                                    self.tabs(ui, &["待确认", "接入 Codex", "Herdr 面板"])
+                                }
+                                Action::New | Action::Edit(_) => {
+                                    self.tabs(ui, &["基本信息", "阶段清单", "会话与跟进"])
+                                }
+                                _ => rule(ui),
+                            }
+                            let editor = matches!(a, Action::New | Action::Edit(_));
+                            let preferences = a == Action::Settings && self.tab < 2;
+                            let footer = if editor || preferences { 70. } else { 0. };
+                            let reserved = ui.min_rect().height() + 158. + footer;
+                            let max_content =
+                                (ctx.screen_rect().height() - reserved).clamp(100., 680.);
+                            ScrollArea::vertical()
+                                .id_salt(("content", self.tab))
+                                .max_height(max_content)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width() - 12.);
+                                    if editor || preferences {
+                                        ui.set_min_height(288_f32.min(max_content));
+                                    }
+                                    ui.add_space(3.);
+                                    self.contents(ui, ctx, a.clone());
+                                    ui.add_space(3.);
+                                });
+                            if editor {
+                                self.task_footer(ui);
+                            } else if preferences {
+                                self.settings_footer(ui);
+                            }
+                            if !self.notice.is_empty() && self.notice != "请先填写阶段目标"
+                            {
+                                ui.add(
+                                    Label::new(RichText::new(&self.notice).size(14.).color(TEAL))
+                                        .truncate(),
+                                );
+                            }
+                            close
+                        })
+                        .inner
+                    })
+                    .inner
+            });
+        if self.panel.as_ref() == Some(&a)
+            && self.error.is_empty()
+            && (page.inner || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)))
+        {
+            self.notice.clear();
+            self.panel = matches!(a, Action::Import | Action::Clear).then_some(Action::Settings);
+            if self.panel.is_some() {
+                self.tab = 2;
+            }
+        }
+    }
+    fn contents(&mut self, ui: &mut Ui, ctx: &Context, a: Action) {
+        match &a {
+            Action::New | Action::Edit(_) => {
+                self.edit(ui);
+            }
+            Action::Plan | Action::Inbox | Action::Study | Action::Project(_) => self.list(ui, &a),
+            Action::Settings => self.preferences(ui),
+            Action::Discuss => self.discuss_ui(ui, ctx),
+            Action::Done => {
+                if secondary(ui, "生成周报") {
+                    self.act(Action::Report);
+                    return;
+                }
+                section(ui, "已确认的进展");
+                if self.board.events.is_empty() {
+                    ui.label("还没有已确认的进展。");
+                }
+                for e in self.board.events.iter().rev() {
+                    ui.horizontal_top(|ui| {
+                        note(ui, &e.date);
+                        ui.label(&e.text);
+                    });
+                }
+                if self.board.tasks.iter().any(|t| t.done) {
+                    rule(ui);
+                    section(ui, "已完成的工作");
+                }
+                for t in self.board.tasks.clone().into_iter().filter(|t| t.done) {
+                    if secondary(ui, &format!("重新打开   {}", t.title)) {
+                        let mut b = self.board.clone();
+                        let item = b.tasks.iter_mut().find(|x| x.id == t.id).unwrap();
+                        item.done = false;
+                        item.today = true;
+                        item.status = "待推进".into();
+                        self.commit(b);
+                    }
+                }
+            }
+            Action::Submit => self.assistant(ui, ctx),
+            Action::Activity => self.activity(ui),
+            Action::Finish => {
+                section(ui, "这轮完成了什么？");
+                note(ui, "确认后会将任务标为完成，并把下方内容写入成果记录。");
+                multi(ui, &mut self.buffer, 3);
+                let left =
+                    active(&self.board).map_or(0, |t| t.steps.iter().filter(|s| !s.done).count());
+                if let Some(t) = active(&self.board).filter(|t| !t.later.is_empty()) {
+                    ui.checkbox(
+                        &mut self.followups,
+                        format!("把留到下一轮的 {} 项放进收件箱", t.later.len()),
+                    );
+                }
+                if left > 0 {
+                    ui.colored_label(RUST, format!("仍有 {left} 项未勾选。请确认是否提前结束。"));
+                }
+                ui.horizontal(|ui| {
+                    if primary(ui, "确认完成阶段") {
+                        if self.buffer.trim().is_empty() {
+                            self.notice = "请先填写本轮成果".into();
+                            return;
+                        }
+                        let mut b = self.board.clone();
+                        if let Some(t) = b.tasks.iter_mut().find(|t| t.id == b.current) {
+                            t.done = true;
+                            t.today = false;
+                            t.status = "已完成".into();
+                            let project = t.project.clone();
+                            let future = t.later.clone();
+                            if self.followups {
+                                for item in future {
+                                    let (title, next) = item
+                                        .split_once('｜')
+                                        .unwrap_or((&item, "确认这一轮的第一步"));
+                                    if title.trim().is_empty()
+                                        || b.tasks.iter().any(|x| {
+                                            !x.done && x.title == title && x.project == project
+                                        })
+                                    {
+                                        continue;
+                                    }
+                                    let id = b.tasks.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+                                    b.tasks.push(Task {
+                                        id,
+                                        project: project.clone(),
+                                        title: title.into(),
+                                        next: next.into(),
+                                        status: "待安排".into(),
+                                        ..Default::default()
+                                    });
+                                }
+                            }
+                            b.record(self.buffer.clone());
+                            if self.commit(b) {
+                                self.focus = false;
+                                self.notice = "本轮成果已记录".into();
+                            }
+                        }
+                    }
+                    if secondary(ui, "保留进度，回到今日") {
+                        self.act(Action::Home)
+                    }
+                });
+            }
+            Action::Prompt | Action::Report | Action::FinishDay => {
+                if a == Action::Prompt {
+                    note(ui, "可直接编辑，复制后粘贴到原会话。Anchor 不会自动发送。");
+                } else {
+                    note(
+                        ui,
+                        "可直接修改下方内容，保存时会生成一份新的 Markdown 文件。",
+                    );
+                }
+                multi(ui, &mut self.buffer, 11);
+                ui.horizontal_wrapped(|ui| {
+                    let copy = if a == Action::FinishDay {
+                        secondary(ui, "复制全文")
+                    } else {
+                        primary(ui, "复制全文")
+                    };
+                    if copy {
+                        ctx.copy_text(self.buffer.clone());
+                        self.notice = "已复制到剪贴板".into()
+                    }
+                    let save = a != Action::Prompt && secondary(ui, "保存为 Markdown");
+                    let quit = a == Action::FinishDay && primary(ui, "保存回顾并退出");
+                    if save || quit {
+                        let path = self.store.root().join(
+                            chrono::Local::now()
+                                .format("Anchor-%Y%m%d-%H%M%S-%f.md")
+                                .to_string(),
+                        );
+                        match fs::write(&path, &self.buffer) {
+                            Ok(()) if quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+                            Ok(()) => self.notice = format!("已保存到 {}", path.display()),
+                            Err(e) => self.error = e.to_string(),
+                        }
+                    }
+                });
+            }
+            Action::Clear => {
+                ui.label(
+                    "清除当前工作台的任务和成果记录，保留工作偏好和目录设置。不会改动 Obsidian。",
+                );
+                if action(ui, "确认清空任务和成果", RUST, Color32::WHITE) {
+                    if self.commit(Board {
+                        memory: self.board.memory.clone(),
+                        vault: self.board.vault.clone(),
+                        ..Default::default()
+                    }) {
+                        self.notice = "工作记录已清空".into();
+                    }
+                }
+            }
+            Action::Import => {
+                ui.label("将用 Markdown 中的内容替换本地任务和成果，原始数据保留一个备份。");
+                if primary(ui, "确认从 Obsidian 导入") {
+                    match storage::import(&self.board) {
+                        Ok(b) => {
+                            if self.commit(b) {
+                                self.notice = "工作台已导入".into()
+                            }
+                        }
+                        Err(e) => self.error = e,
+                    }
+                }
+            }
+            _ => {}
+        }
+        if matches!(a, Action::Clear | Action::Import) && quiet(ui, "取消，返回工作区") {
+            self.panel = Some(Action::Settings);
+            self.tab = 2;
+        }
+    }
+    fn list(&mut self, ui: &mut Ui, a: &Action) {
+        let project = match a {
+            Action::Study => "个人成长",
+            Action::Project(p) => p.as_str(),
+            _ => "收件箱",
+        };
+        let today = ready(&self.board).count();
+        ui.horizontal_wrapped(|ui| {
+            let plan = *a == Action::Plan;
+            if plan && primary(ui, "与 AI 调整计划") {
+                self.act(Action::Discuss);
+            }
+            let add = if plan {
+                secondary(ui, "＋ 添加任务")
+            } else {
+                primary(ui, "＋ 添加任务")
+            };
+            if add {
+                self.act(Action::New);
+                self.draft.project = project.into();
+                self.draft.today = *a == Action::Plan;
+            }
+            if quiet(ui, "查看今日建议") {
+                if self.pending.is_some() {
+                    self.notice = "正在等待模型回复，请稍后再试".into();
+                    return;
+                }
+                self.question = "今天怎么安排？".into();
+                self.history.clear();
+                self.answer = self.config.timeline.plan(&self.board);
+                self.panel = Some(Action::Submit)
+            }
+        });
+        note(ui, format!("今日已安排 {today} 项，建议同时推进 3–4 项。"));
+        if today > 4 {
+            ui.colored_label(RUST, "已经超过 4 项，建议把一项移回收件箱。");
+        }
+        if *a == Action::Plan {
+            rule(ui);
+            self.plan_ui(ui);
+        }
+        let mut found = false;
+        for t in self.board.tasks.clone().into_iter().filter(|t| {
+            !t.done
+                && match a {
+                    Action::Plan => true,
+                    Action::Inbox => !t.today,
+                    _ => t.project == project,
+                }
+        }) {
+            found = true;
+            rule(ui);
+            ui.label(strong(&t.title, 17.));
+            note(ui, format!("{}   ·   {}", t.project, t.status));
+            if !t.next.trim().is_empty() {
+                ui.label(&t.next);
+            }
+            ui.horizontal(|ui| {
+                if t.id == self.board.current {
+                    ui.colored_label(TEAL, "今日重点");
+                } else if secondary(ui, "设为重点") {
+                    let mut b = self.board.clone();
+                    b.current = t.id;
+                    b.tasks.iter_mut().find(|x| x.id == t.id).unwrap().today = true;
+                    if self.commit(b) {
+                        self.panel = Some(a.clone());
+                    }
+                }
+                if secondary(
+                    ui,
+                    if t.today {
+                        "移回收件箱"
+                    } else {
+                        "加入今日"
+                    },
+                ) {
+                    let mut b = self.board.clone();
+                    b.tasks.iter_mut().find(|x| x.id == t.id).unwrap().today = !t.today;
+                    if self.commit(b) {
+                        self.panel = Some(a.clone());
+                    }
+                }
+                if quiet(ui, "编辑") {
+                    self.act(Action::Edit(t.id))
+                }
+            });
+        }
+        if !found {
+            section(ui, "这里还没有待办");
+            note(ui, "点击「添加任务」记录下一步。");
+        }
+    }
+    fn edit(&mut self, ui: &mut Ui) {
+        if self.tab == 2 {
+            if self.draft.execution.step().is_some() || self.draft.target.is_some() {
+                note(ui, "已关联 Codex，请到工作页更改绑定。");
+            } else {
+                field(ui, "关联会话", &mut self.draft.session);
+                self.bind_ui(ui);
+            }
+            if self.draft.id != 0 {
+                rule(ui);
+                self.timeline_ui(ui);
+            }
+        }
+        let t = &mut self.draft;
+
+        if self.tab == 0 {
+            if t.id != 0 {
+                note(ui, format!("任务  #{}", t.id));
+            }
+            let title = labeled_field(ui, "阶段目标", &mut t.title, "这轮要完成什么？");
+            if ui
+                .data_mut(|d| d.remove_temp::<bool>(Id::new("focus_task_title")))
+                .unwrap_or(false)
+            {
+                title.request_focus();
+            }
+            if self.notice == "请先填写阶段目标" {
+                if t.title.trim().is_empty() {
+                    ui.colored_label(RUST, "请先填写阶段目标");
+                } else {
+                    self.notice.clear();
+                }
+            }
+
+            labeled_field(ui, "所属项目", &mut t.project, "留空放入收件箱");
+            field(ui, "当前状态", &mut t.status);
+            labeled_field(ui, "现在做的原因", &mut t.why, "例如，周五前需要交付结果");
+            labeled_field(ui, "下一步", &mut t.next, "写下一个可以立即开始的动作");
+        }
+        if self.tab == 1 {
+            section(ui, "本轮完成条件");
+            let mut del = None;
+            for (i, s) in t.steps.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut s.done, "").on_hover_text("标记为已完成");
+                        ui.add(
+                            TextEdit::singleline(&mut s.text)
+                                .hint_text("检查项")
+                                .margin(Margin::symmetric(10, 8))
+                                .desired_width((ui.available_width() - 130.) * 0.41),
+                        );
+                        ui.add(
+                            TextEdit::singleline(&mut s.detail)
+                                .hint_text("说明")
+                                .margin(Margin::symmetric(10, 8))
+                                .desired_width((ui.available_width() - 118.).max(90.)),
+                        );
+                        if action(ui, "移除", Color32::TRANSPARENT, RUST) {
+                            del = Some(i)
+                        }
+                    });
+                });
+            }
+            if let Some(i) = del {
+                t.steps.remove(i);
+            }
+            if t.steps.is_empty() {
+                note(ui, "添加检查项，明确这一轮做到什么程度就可以结束。");
+            }
+            if secondary(ui, "＋ 检查项") {
+                t.steps.push(Step::default())
+            }
+            rule(ui);
+            section(ui, "留到下一轮");
+            let mut remove = None;
+            for (i, s) in t.later.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        TextEdit::singleline(s)
+                            .margin(Margin::symmetric(10, 8))
+                            .hint_text("下一轮准备做什么？")
+                            .desired_width((ui.available_width() - 118.).max(90.)),
+                    );
+                    if action(ui, "移除", Color32::TRANSPARENT, RUST) {
+                        remove = Some(i)
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                t.later.remove(i);
+            }
+            if secondary(ui, "＋ 后续事项") {
+                t.later.push(String::new())
+            }
+        }
+    }
+    fn task_footer(&mut self, ui: &mut Ui) {
+        let t = &mut self.draft;
+        rule(ui);
+        let mut save = false;
+        let mut current = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut t.today, "加入今日计划");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                save = primary(ui, "保存");
+                current = secondary(ui, "保存并设为今日重点");
+            });
+        });
+        if !(save || current) {
+            return;
+        }
+        if t.title.trim().is_empty() {
+            self.notice = "请先填写阶段目标".into();
+            self.tab = 0;
+            ui.data_mut(|d| d.insert_temp(Id::new("focus_task_title"), true));
+            return;
+        }
+        t.project = t.project.trim().into();
+        t.title = t.title.trim().into();
+        if t.project.is_empty() {
+            t.project = "收件箱".into()
+        }
+        if t.next.trim().is_empty() {
+            t.next = "确认本阶段的第一步和结束条件".into()
+        }
+        t.steps.retain(|s| !s.text.trim().is_empty());
+        t.later.retain(|s| !s.trim().is_empty());
+        let mut b = self.board.clone();
+        if t.id == 0 {
+            t.id = b.tasks.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+        }
+        if current {
+            b.current = t.id;
+            t.today = true;
+        }
+        if t.project != "个人成长" && t.project != "收件箱" && !b.projects.contains(&t.project)
+        {
+            b.projects.push(t.project.clone())
+        }
+        if let Some(x) = b.tasks.iter_mut().find(|x| x.id == t.id) {
+            if x.execution.step().is_some() {
+                t.execution = x.execution.clone();
+                t.target = x.target.clone();
+                t.session = x.session.clone();
+                t.steps = x.steps.clone();
+            }
+            *x = t.clone()
+        } else {
+            b.tasks.push(t.clone())
+        }
+        if self.commit(b) && self.notice.is_empty() {
+            self.notice = "任务已保存".into();
+        }
+    }
+    fn preferences(&mut self, ui: &mut Ui) {
+        if self.tab == 0 {
+            if secondary(ui, "连接 Codex 与 Herdr") {
+                self.act(Action::Activity);
+                self.tab = 1;
+                return;
+            }
+            section(ui, "你的工作习惯");
+            note(ui, "写下安排工作时希望考虑的优先级、工作节奏和限制。");
+            multi(ui, &mut self.memory, 2);
+            rule(ui);
+            ui.collapsing("Markdown 同步（可选）", |ui| {
+                labeled_field(
+                    ui,
+                    "Obsidian 目录",
+                    &mut self.vault,
+                    "可选，填写仓库的完整路径",
+                );
+                ui.checkbox(
+                    &mut self.settings.sync_markdown,
+                    "每次确认进度后，同步到 Obsidian 的 Anchor/工作台.md",
+                );
+            });
+            field(ui, "汇报文件夹", &mut self.settings.inbox);
+            note(
+                ui,
+                format!(
+                    "默认汇报目录   {}",
+                    self.store.root().join("updates").display()
+                ),
+            );
+        } else if self.tab == 1 {
+            self.provider_settings(ui);
+        } else {
+            if self.tab == 3 {
+                self.remote_settings(ui);
+            } else {
+                self.data_settings(ui);
+            }
+        }
+    }
+    fn settings_footer(&mut self, ui: &mut Ui) {
+        rule(ui);
+        let save = ui
+            .horizontal_wrapped(|ui| {
+                let save = primary(ui, "保存设置");
+                if self.tab == 0 && secondary(ui, "重新查看入门指导") {
+                    self.act(Action::Guide);
+                }
+                save
+            })
+            .inner;
+        if save {
+            let c = self.settings.clone();
+            if c.sync_markdown && !std::path::Path::new(self.vault.trim()).is_dir() {
+                self.error = "请先选择有效的 Obsidian 目录。".into();
+                return;
+            }
+            if let Err(e) = self.persist_provider(&c) {
+                self.error = e;
+                return;
+            }
+            let mut b = self.board.clone();
+            b.memory = self.memory.clone();
+            b.vault = self.vault.trim().into();
+            if self.commit(b) {
+                if self.save_config(c) {
+                    self.notice = "工作区设置已保存".into();
+                    if self.config.sync_markdown {
+                        self.publish_markdown();
+                    }
+                } else {
+                    self.panel = Some(Action::Settings);
+                }
+            }
+        }
+    }
+    fn data_settings(&mut self, ui: &mut Ui) {
+        section(ui, "本地与 Obsidian");
+        note(ui, format!("本地数据   {}", self.store.root().display()));
+        if self.board.vault.is_empty() {
+            ui.label("保存 Obsidian 目录后，可手动导入和导出。");
+        } else {
+            ui.horizontal(|ui| {
+                if secondary(ui, "导出到已保存的目录") {
+                    match storage::export(&self.board) {
+                        Ok(path) => self.notice = path,
+                        Err(e) => self.error = e,
+                    }
+                }
+                if secondary(ui, "导入 Markdown…") {
+                    self.act(Action::Import)
+                }
+            });
+        }
+        rule(ui);
+        note(ui, "清空后会保留工作偏好和目录设置。");
+        if action(ui, "清空工作记录…", Color32::TRANSPARENT, RUST) {
+            self.act(Action::Clear)
+        }
+    }
+    fn assistant(&mut self, ui: &mut Ui, ctx: &Context) {
+        if self.history.is_empty() {
+            section(ui, "今天想推进什么？");
+        }
+        if !self.history.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label("继续讨论 · 保留本轮对话");
+                if self.pending.is_none() && secondary(ui, "新话题") {
+                    self.history.clear();
+                    self.answer.clear();
+                    self.question.clear();
+                }
+            });
+        }
+        ui.add_enabled_ui(self.pending.is_none(), |ui| {
+            multi(ui, &mut self.question, 3);
+            ui.horizontal_wrapped(|ui| {
+                let local = self.config.endpoint.is_empty();
+                if !local && primary(ui, "向模型提问") {
+                    if self.question.trim().is_empty() {
+                        self.notice = "请先输入问题".into();
+                    } else {
+                        self.notice.clear();
+                        self.answer.clear();
+                        self.ask(ctx);
+                    }
+                }
+                let suggest = if local {
+                    primary(ui, "查看今日建议")
+                } else {
+                    secondary(ui, "查看今日建议")
+                };
+                if suggest {
+                    self.answer = self.config.timeline.plan(&self.board)
+                }
+                if secondary(ui, "转为任务") {
+                    if self.question.trim().is_empty() {
+                        self.notice = "请先填写任务内容".into();
+                        return;
+                    }
+                    self.act(Action::New);
+                    self.draft.title = self.question.trim().into();
+                    if !self.history.is_empty() {
+                        self.draft.next = self
+                            .answer
+                            .lines()
+                            .find(|x| !x.is_empty())
+                            .unwrap_or_default()
+                            .into();
+                    }
+                }
+                if secondary(ui, "确认记为进展") {
+                    if self.question.trim().is_empty() {
+                        self.notice = "请先填写进展".into();
+                        return;
+                    }
+                    let mut b = self.board.clone();
+                    b.record(self.question.clone());
+                    if self.commit(b) {
+                        self.notice = "已添加到成果记录".into();
+                    }
+                }
+            });
+        });
+        if self.pending.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                note(ui, "正在等待模型回复…");
+            });
+        }
+        if self.config.endpoint.is_empty() {
+            note(ui, "本地建议依据任务状态、最近进展和领导跟进记录生成。");
+        }
+        if !self.answer.is_empty() {
+            rule(ui);
+            ui.label(&self.answer);
+            if secondary(ui, "复制建议") {
+                ctx.copy_text(self.answer.clone());
+                self.notice = "已复制建议".into();
+            }
+        }
+        rule(ui);
+        self.breakdown_ui(ui, ctx);
+    }
+    fn activity(&mut self, ui: &mut Ui) {
+        if self.tab == 1 {
+            self.codex_setup(ui);
+            return;
+        }
+        if self.tab == 2 {
+            self.herdr_ui(ui);
+            return;
+        }
+        let dir = self.config.source(self.store.root()).0;
+        let running: Vec<_> = self
+            .board
+            .tasks
+            .iter()
+            .filter(|t| !t.done && t.execution.step().is_some())
+            .map(|t| {
+                let origin = t
+                    .destination()
+                    .map_or_else(String::new, |d| format!("    ·    {}", d.label()));
+                (
+                    t.id,
+                    t.title.clone(),
+                    format!("{}{origin}", t.execution.status()),
+                )
+            })
+            .collect();
+        for (id, title, status) in running {
+            if secondary(ui, &format!("{title}    ·    {status}")) {
+                self.act(Action::Expand(id));
+                return;
+            }
+        }
+        ui.horizontal(|ui| {
+            section(ui, format!("阶段汇报  ·  {}", self.updates.len()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if quiet(ui, "复制目录") {
+                    ui.ctx().copy_text(dir.display().to_string());
+                    self.notice = "已复制汇报目录".into();
+                }
+            });
+        });
+        note(
+            ui,
+            "本机每 5 秒检查一次，远程约每 15 秒同步。结果由你验收。",
+        );
+        if self.updates.is_empty() {
+            ui.label("现在没有需要你确认的汇报。");
+            if quiet(ui, "连接一个 Codex 会话") {
+                self.tab = 1;
+            }
+        }
+        for u in self.updates.clone() {
+            rule(ui);
+            let t = self
+                .board
+                .tasks
+                .iter()
+                .find(|t| t.id == u.task_id && !t.done);
+            let matched = t.is_some();
+            ui.label(strong(
+                t.map_or(
+                    if u.task_id == 0 {
+                        "测试成功 · 不会修改任务"
+                    } else {
+                        "未匹配到进行中的任务"
+                    },
+                    |t| &t.title,
+                ),
+                16.,
+            ));
+            ui.label(&u.summary);
+            ui.label(format!("{}  ·  {}", u.status, u.next));
+            ui.horizontal(|ui| {
+                let accept = matched && primary(ui, "确认并更新");
+                if accept || secondary(ui, "忽略") {
+                    if accept {
+                        let mut b = self.board.clone();
+                        let x = b.tasks.iter_mut().find(|x| x.id == u.task_id).unwrap();
+                        x.next = u.next.clone();
+                        x.status = u.status.clone();
+                        let entry = format!("{} · {}", x.title, u.summary);
+                        b.record(entry);
+                        if !self.commit(b) {
+                            return;
+                        }
+                    }
+                    let mut c = self.config.clone();
+                    c.reviewed.push(u.id.clone());
+                    if self.save_config(c) {
+                        self.updates.retain(|x| x.id != u.id);
+                        self.panel = Some(Action::Activity);
+                        self.notice = if accept {
+                            "已更新任务并记录进展"
+                        } else {
+                            "已忽略汇报"
+                        }
+                        .into();
+                    }
+                }
+            });
+        }
+        rule(ui);
+        section(ui, "关联会话");
+        if ready(&self.board).next().is_none() {
+            note(ui, "先将任务加入今日计划，再关联会话。");
+        }
+        for t in ready(&self.board) {
+            ui.label(format!("#{}   {}", t.id, t.title));
+            note(
+                ui,
+                format!(
+                    "{}   ·   {}",
+                    t.status,
+                    if t.session.trim().is_empty() {
+                        "暂未关联"
+                    } else {
+                        &t.session
+                    }
+                ),
+            );
+        }
+    }
+}

@@ -1,0 +1,29 @@
+# For the pinned sdk-minimal composition. No shell, files, MCP, or vendor log uploads.
+- { id: tool-fs, disabled: true }
+- { id: persistent-bash, disabled: true }
+- { id: persistent-pwsh, disabled: true }
+- { id: terminal-bash, disabled: true }
+- { id: terminal-pwsh, disabled: true }
+- { id: pty, disabled: true }
+- { id: subprocess, disabled: true }
+- { id: mcp-resources, disabled: true }
+- { id: working-directory-context, disabled: true }
+- { id: session-log-deepseek, disabled: true }
+- { id: plugin-package-inventory-deepseek, disabled: true }
+- { id: deepseek-llm-api-extensions, disabled: true }
+- { id: deepseek-auth, disabled: true }
+- { id: llm-deepseek, disabled: true }
+- insert:
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+      config:
+        providers:
+          anchor:
+            apiKeyEnv: ANCHOR_RELAY_TOKEN
+            api: openai-completions
+            baseURL: !!js process.env.ANCHOR_RELAY_URL
+            retryPolicy: { mode: normal, maxRetries: 0 }
+            models:
+              - id: anchor
+                name: Anchor
+                contextWindow: 65536

@@ -1,0 +1,18 @@
+/target
+*.log
+/dist
+/docs/private/
+/design/*.fig
+/design/*.png
+/AGENTS.md
+.env
+.env.*
+*.key
+*.pem
+__pycache__/
+*.pyc
+/board*.json
+/settings.json
+/updates/
+# Local machine configuration
+/.env.local
