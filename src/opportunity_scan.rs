@@ -122,6 +122,7 @@ fn parse(board: &Board, raw: &str) -> Result<Vec<Candidate>, String> {
                 outcome: short(&item.outcome, 160)?,
                 basis: short(&item.basis, 160)?,
                 inferred: true,
+                pending_run: None,
             })
         })
         .collect()

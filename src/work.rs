@@ -467,7 +467,10 @@ impl Anchor {
                 }
                 Change::Copy(i, extra) => {
                     match instruction(t, i, &extra, &self.config.source(self.store.root()).0) {
-                        Ok(text) => copy = Some(text),
+                        Ok(text) => {
+                            t.execution.remember_prompt(&text);
+                            copy = Some(text);
+                        }
                         Err(e) => {
                             self.work.feedback = e;
                             return;

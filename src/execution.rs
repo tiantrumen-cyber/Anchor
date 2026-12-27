@@ -23,6 +23,9 @@ pub struct Execution {
     phase: String,
     received: i64,
     detail: String,
+    // Exact clipboard text for retrying the same handoff until the first valid report.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pending_prompt: String,
 }
 
 /// Reserve this namespace even for stale or malformed reports. Do not hand
@@ -74,6 +77,15 @@ MCP 同名字段使用 task_id、run_id、seq、phase、summary、next。",
 
     pub fn waiting(&self) -> bool {
         self.seq == 0 && !self.run_id.is_empty()
+    }
+    pub fn remember_prompt(&mut self, prompt: &str) {
+        if self.waiting() {
+            self.pending_prompt = prompt.to_owned();
+        }
+    }
+
+    pub fn pending_prompt(&self) -> Option<&str> {
+        (self.waiting() && !self.pending_prompt.is_empty()).then_some(&self.pending_prompt)
     }
     #[cfg(test)]
     pub fn receive(&mut self, u: &Update) -> bool {
@@ -144,6 +156,7 @@ MCP 同名字段使用 task_id、run_id、seq、phase、summary、next。",
             return false;
         }
         if self.seq == 0 {
+            self.pending_prompt.clear();
             self.source = source.to_owned();
             self.owner = identity.cloned();
         } else if self.source != source || self.owner.as_ref() != identity {

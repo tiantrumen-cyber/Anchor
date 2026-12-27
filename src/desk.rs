@@ -30,7 +30,7 @@ fn advice(b: &Board, offers: &[opportunities::Candidate]) -> String {
                 .iter()
                 .any(|c| c.task == t.id && c.step == t.steps.iter().position(|s| !s.done))
     });
-    if let Some(first) = offers.first() {
+    if let Some(first) = offers.iter().find(|c| c.pending_run.is_none()) {
         let mut s = format!("先让 AI {}。", first.action.trim_end_matches('。'));
         if let Some(t) = unfinished().find(|t| t.id == first.task && !t.report_at.is_empty()) {
             s.push_str(t.report_at.trim_end_matches('。'));
@@ -49,6 +49,9 @@ fn advice(b: &Board, offers: &[opportunities::Candidate]) -> String {
             first_action(t).trim_end_matches('。')
         ),
         Some(t) => format!("先为「{}」定一个可以验证的步骤。", t.title),
+        None if offers.iter().any(|c| c.pending_run.is_some()) => {
+            "指令已复制，等待 Codex 接手。若还没发送，请粘贴到对应会话。".into()
+        }
         None if unfinished().next().is_some() => {
             "先核对等待条件和执行回报，暂时不用增加并行工作。".into()
         }

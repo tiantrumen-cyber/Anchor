@@ -570,6 +570,11 @@ impl eframe::App for Anchor {
         self.desktop(ctx);
         #[cfg(feature = "qa")]
         if std::env::var_os("ANCHOR_QA").is_some() {
+            // Replay exercises the real copy button without changing the desktop clipboard.
+            ctx.output_mut(|o| {
+                o.commands
+                    .retain(|cmd| !matches!(cmd, OutputCommand::CopyText(_)))
+            });
             let root = self.store.root();
             if root.join("capture-frame").exists() {
                 if let Some(im) = ctx.input(|i| {

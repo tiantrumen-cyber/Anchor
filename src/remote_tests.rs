@@ -224,10 +224,15 @@ fn desktop_flow(config: &Path) {
     click(&mut app, "Codex 会话");
     click(&mut app, "复制步骤指令");
     assert!(app.board.tasks[0].execution.waiting());
+    let pending = app.opportunities.list(&app.board);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].step, Some(0));
+    assert!(app.board.tasks[0].execution.pending_prompt().is_some());
     submit(config, app.board.tasks[0].execution.run());
     app = Anchor::new();
     app.act(Action::Expand(9));
     find(&mut app, "确认验收");
+    assert!(app.opportunities.list(&app.board).is_empty());
     let t = &app.board.tasks[0];
     assert!(!t.steps[0].done && app.board.events.is_empty());
     assert_eq!(t.destination().unwrap().thread, "fixture-thread");

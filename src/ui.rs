@@ -373,10 +373,16 @@ fn handoffs(
     let detail_id = ui.id().with("candidate-detail");
     let shown = ui.data(|d| d.get_temp::<(u64, Option<usize>)>(detail_id));
     let mut extra = 0.;
+    let mut primary_available = true;
     for (n, c) in offers.iter().skip(page * 3).take(visible).enumerate() {
         let Some(task) = items.iter().find(|t| t.id == c.task) else {
             continue;
         };
+        let pending = c.pending_run.is_some();
+        let primary = !pending && primary_available;
+        if primary {
+            primary_available = false;
+        }
         let y = start + 46. + n as f32 * 46. + extra;
         let id = (c.task, c.step);
         let open = shown == Some(id);
@@ -390,7 +396,7 @@ fn handoffs(
         label(
             &p,
             rect(step_x, y, w * 0.37, 46.),
-            if c.action == task.title {
+            if !pending && c.action == task.title {
                 "先准备可核对的初稿"
             } else {
                 &c.action
@@ -403,9 +409,13 @@ fn handoffs(
         label(
             &p,
             rect(deliver_x, y, button_x - deliver_x - 5., 46.),
-            &format!("→  {}", c.outcome),
+            &if pending {
+                c.outcome.clone()
+            } else {
+                format!("→  {}", c.outcome)
+            },
             15.,
-            MUTED,
+            if pending { BLUE } else { MUTED },
             false,
         );
         if interact(
@@ -425,23 +435,32 @@ fn handoffs(
                 }
             });
         }
-        let copy = if c.step.is_none() {
+        let legacy = pending && task.execution.pending_prompt().is_none();
+        let copy = if legacy {
+            "查看工作"
+        } else if pending {
+            "重新复制"
+        } else if c.step.is_none() {
             "添加并复制"
         } else {
             "复制指令"
         };
         let r = rect(button_x, y + 5., 121., 36.);
-        p.rect_filled(r, 8, if n == 0 { TEAL } else { WHITE });
-        outlined(ui, r, if n == 0 { TEAL } else { WHITE });
+        p.rect_filled(r, 8, if primary { TEAL } else { WHITE });
+        outlined(ui, r, if primary { TEAL } else { WHITE });
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
             copy,
             font(15., true),
-            if n == 0 { WHITE } else { INK },
+            if primary { WHITE } else { INK },
         );
         if interact(ui, r, ("handoff", id), copy, Sense::click()).clicked() {
-            *out = Some(Action::Handoff(c.task, c.step));
+            *out = Some(if legacy {
+                Action::Expand(c.task)
+            } else {
+                Action::Handoff(c.task, c.step)
+            });
         }
         if open {
             extra = 70.;
@@ -457,7 +476,9 @@ fn handoffs(
                 ui.label(
                     RichText::new(format!(
                         "{}\n{}",
-                        if c.action.chars().count() > 18
+                        if pending {
+                            format!("第 {} 步 · {}", c.step.unwrap_or(0) + 1, c.action)
+                        } else if c.action.chars().count() > 18
                             || c.outcome.chars().count() > 13
                             || task.title.chars().count() > 16
                         {
@@ -481,13 +502,15 @@ fn handoffs(
                     .color(MUTED),
                 );
             });
-            if button(
-                ui,
-                rect(button_x, y + 56., 121., 36.),
-                "查看工作",
-                WHITE,
-                TEAL,
-            ) {
+            if !legacy
+                && button(
+                    ui,
+                    rect(button_x, y + 56., 121., 36.),
+                    "查看工作",
+                    WHITE,
+                    TEAL,
+                )
+            {
                 *out = Some(Action::Expand(c.task));
             }
         }
@@ -683,7 +706,7 @@ fn preview(ui: &mut Ui, shift: f32, task: &Task, end: f32, bottom: f32, out: &mu
 fn row_text(p: &Painter, r: Rect, t: &Task, status: &str) {
     let title_x = r.left() + 52.;
     let cy = r.center().y;
-    let progress_x = r.right() - 294.;
+    let progress_x = r.right() - 214.;
     let size = progress_x - title_x - 14.;
     let next = if t.next.trim().is_empty() {
         t.steps
@@ -825,7 +848,7 @@ fn work_list(
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&task.status);
                 row_text(&p, r, task, status);
-                let body = rect(x + 44., r.top() + 2., r.width() - 124., ROW - 4.);
+                let body = rect(x + 44., r.top() + 2., r.width() - 44., ROW - 4.);
                 let row = interact(
                     ui,
                     body,
@@ -840,35 +863,14 @@ fn work_list(
                 if row.drag_started() || drag.drag_started() {
                     moving = Some(id);
                 }
-                for (up, dx, target) in [
-                    (true, 80., i.checked_sub(1)),
-                    (false, 40., (i + 1 < items.len()).then_some(i + 1)),
+                for (key, sign, target) in [
+                    (Key::ArrowUp, -1., i.checked_sub(1)),
+                    (Key::ArrowDown, 1., (i + 1 < items.len()).then_some(i + 1)),
                 ] {
-                    let Some(target) = target else {
-                        continue;
-                    };
-                    let arrow = rect(r.right() - dx + 2., cy - 18., 36., 36.);
-                    outlined(ui, arrow, WHITE);
-                    let sign = if up { -1. } else { 1. };
-                    line(
-                        &p,
-                        arrow.center(),
-                        &[(-5., -sign * 2.), (0., sign * 3.), (5., -sign * 2.)],
-                        MUTED,
-                    );
-                    let key = if up { Key::ArrowUp } else { Key::ArrowDown };
-                    let click = interact(
-                        ui,
-                        arrow,
-                        ("shift", id, up),
-                        if up { "上移" } else { "下移" },
-                        Sense::click(),
-                    )
-                    .clicked();
-                    let keyboard = selected
-                        .map_or(row.has_focus() || drag.has_focus(), |chosen| chosen == id)
-                        && ui.input_mut(|input| input.consume_key(Modifiers::ALT, key));
-                    if click || keyboard {
+                    let Some(target) = target else { continue };
+                    if selected.map_or(row.has_focus() || drag.has_focus(), |chosen| chosen == id)
+                        && ui.input_mut(|input| input.consume_key(Modifiers::ALT, key))
+                    {
                         row.request_focus();
                         *out = Some(Action::Move(id, items[target].id));
                         ui.scroll_to_rect(r.translate(vec2(0., sign * ROW)), None);
@@ -1204,8 +1206,8 @@ mod tests {
         let mut d = Desk::new();
         d.fill();
         assert_eq!(d.click(280., 502.), Some(Action::Select(42)));
-        assert_eq!(d.click(1128., 430.), Some(Action::Move(11, 42)));
-        assert_eq!(d.click(1088., 502.), Some(Action::Move(42, 11)));
+        assert_eq!(d.click(1128., 430.), Some(Action::Select(11)));
+        assert_eq!(d.click(1088., 502.), Some(Action::Select(42)));
         d.selected = Some(42);
         d.frame(vec![]);
         assert_eq!(d.click(850., 430.), Some(Action::Toggle(42, 0)));

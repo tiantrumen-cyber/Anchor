@@ -127,6 +127,14 @@ function Invoke-SmokePass([int]$Pass) {
             Invoke-ClientClick $h 465 327
             $null=Save-ClientImage $h 'offer'
             Invoke-ClientClick $h 465 327
+            Invoke-ClientClick $h 1080 327
+            $null=Save-ClientImage $h 'pending'
+            $data=Get-Content -LiteralPath "$work\board.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+            $run=$data.tasks[3].execution.run_id
+            if (!$run -or !$data.tasks[3].execution.pending_prompt) { throw "Missing pending handoff" }
+            Invoke-ClientClick $h 1080 327
+            $data=Get-Content -LiteralPath "$work\board.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($data.tasks[3].execution.run_id -ne $run -or $data.tasks[4].execution.run_id) { throw "Retry replaced the run or copied the next row" }
             Invoke-ClientClick $h 280 576
             $null=Save-ClientImage $h 'sidebar'
             Invoke-ClientClick $h 850 576

@@ -16,6 +16,7 @@ pub(crate) struct Candidate {
     pub outcome: String,
     pub basis: String,
     pub inferred: bool,
+    pub pending_run: Option<String>,
 }
 
 fn any(s: &str, terms: &[&str]) -> bool {
@@ -251,6 +252,7 @@ pub fn local(t: &Task, index: Option<usize>) -> Option<Candidate> {
         outcome: outcome.into(),
         basis: basis.into(),
         inferred: !marked,
+        pending_run: None,
     })
 }
 
@@ -332,8 +334,26 @@ impl Discovery {
         b.tasks
             .iter()
             .filter_map(|t| {
-                if t.done || t.execution.step().is_some() {
+                if t.done {
                     return None;
+                }
+                // A copied instruction reserves this step but does not mean anyone took it.
+                // Rebuild the row from the persisted run, even for model-only suggestions.
+                if let Some(i) = t.execution.step() {
+                    if !t.execution.waiting() {
+                        return None;
+                    }
+                    let step = t.steps.get(i)?;
+                    return Some(Candidate {
+                        task: t.id,
+                        step: Some(i),
+                        action: step.text.clone(),
+                        outcome: "已复制，待接入".into(),
+                        basis: "把指令粘贴给目标 Codex 会话。收到接手回报后，可在工作列表跟进。"
+                            .into(),
+                        inferred: false,
+                        pending_run: Some(t.execution.run().to_owned()),
+                    });
                 }
                 let model = self
                     .rows
@@ -357,6 +377,19 @@ impl Anchor {
     pub(crate) fn handoff(&mut self, ctx: &Context, selected: &Candidate) {
         if !self.opportunities.list(&self.board).contains(selected) {
             self.notice = "工作已变化，请重新选择。".into();
+            return;
+        }
+        if selected.pending_run.is_some() {
+            if let Some(prompt) = self
+                .board
+                .tasks
+                .iter()
+                .find(|t| t.id == selected.task)
+                .and_then(|t| t.execution.pending_prompt())
+            {
+                ctx.copy_text(prompt.to_owned());
+                self.notice = "已重新复制原指令，请粘贴给同一个 Codex 会话。".into();
+            }
             return;
         }
         let mut b = self.board.clone();
@@ -391,11 +424,11 @@ impl Anchor {
             selected.outcome.trim_end_matches('。'),
             selected.basis
         ));
-        let title = t.title.clone();
+        t.execution.remember_prompt(&prompt);
         if self.commit(b) {
             ctx.copy_text(prompt);
             self.remote.refresh();
-            self.notice = format!("已复制「{title}」的步骤指令，粘贴给目标 Codex 后等待接手回报。");
+            self.notice.clear();
         }
     }
 }
@@ -455,6 +488,62 @@ mod tests {
             vec![(8, Some(2)), (5, Some(1))]
         );
     }
+    fn start_report(task: &Task) -> crate::services::Update {
+        crate::services::Update {
+            id: format!("{}.0000000001.started.{:032x}", task.execution.run(), 1),
+            task_id: task.id,
+            identity: Some(crate::execution::Identity {
+                pane: "p1".into(),
+                thread: "thread-1".into(),
+                host: "lab".into(),
+            }),
+            summary: "已接手".into(),
+            next: "检查输入".into(),
+            status: "执行中".into(),
+        }
+    }
+    #[test]
+    fn pending_row_survives_restart_and_only_a_matching_handshake_removes_it() {
+        let mut t = task(7);
+        t.target = Some(crate::link::Target {
+            server: "lab".into(),
+            pane: "p1".into(),
+            thread: "thread-1".into(),
+        });
+        // This step is not a local recommendation. The copy alone determines the row.
+        t.execution.start(0, 7, "其他", "执行");
+        let started = start_report(&t);
+        let mut b: Board = serde_json::from_slice(
+            &serde_json::to_vec(&Board {
+                tasks: vec![t, task(8)],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let d = Discovery::default();
+        let rows = d.list(&b);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].step, Some(0));
+        assert_eq!(
+            rows[0].pending_run.as_deref(),
+            Some(b.tasks[0].execution.run())
+        );
+        assert!(!eligible(&b.tasks[0], Some(1)));
+        assert!(b.tasks[0].execution.pending_prompt().is_none());
+        let mut wrong = started.clone();
+        wrong.identity.as_mut().unwrap().thread = "another".into();
+        assert!(!b.tasks[0].take_report("lab", &wrong));
+        assert!(!b.tasks[0].take_report("other", &started));
+        let mut late = started.clone();
+        late.id = late.id.replace(".started.", ".finished.");
+        assert!(!b.tasks[0].take_report("lab", &late));
+        assert_eq!(d.list(&b), rows);
+        assert!(b.tasks[0].take_report("lab", &started));
+        assert_eq!(d.list(&b), rows[1..]);
+        assert!(!b.tasks[0].steps[0].done);
+        assert!(b.events.is_empty());
+    }
     #[test]
     fn blocks_done_busy_unavailable_and_rejected_work() {
         let mut b = Board {
@@ -464,6 +553,8 @@ mod tests {
         b.tasks[0].done = true;
         b.tasks[1].status = "等待回复".into();
         b.tasks[2].execution.start(0, 3, "其他", "执行");
+        let started = start_report(&b.tasks[2]);
+        assert!(b.tasks[2].take_report("lab", &started));
         b.tasks[3].steps.iter_mut().for_each(|s| s.done = true);
         b.tasks[4]
             .steps
@@ -545,10 +636,20 @@ mod tests {
         assert_eq!(a.selected, Some(2));
         assert!(copy(&mut a, &rows[0]).is_none());
         assert!(copy(&mut a, &rows[1]).unwrap().contains("整理会议记录"));
-        let restored = Anchor::new();
+        let mut restored = Anchor::new();
         assert_eq!(restored.board.tasks[1].steps.len(), 1);
         assert_eq!(restored.board.tasks[1].execution.status(), "已复制，待接入");
-        assert!(restored.opportunities.list(&restored.board).is_empty());
+        let pending = restored.opportunities.list(&restored.board);
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[1].step, Some(0));
+        let before = restored.board.clone();
+        assert_eq!(copy(&mut restored, &pending[0]).unwrap(), text);
+        assert_eq!(restored.board, before);
+        let started = start_report(&restored.board.tasks[0]);
+        assert!(restored.board.tasks[0].take_report("lab", &started));
+        assert!(restored.board.tasks[0].execution.pending_prompt().is_none());
+        assert_eq!(restored.opportunities.list(&restored.board), pending[1..]);
+        assert!(copy(&mut restored, &pending[0]).is_none());
         assert!(restored.board.events.is_empty());
     }
 }
