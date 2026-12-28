@@ -16,6 +16,8 @@ struct Pane {
     pane_id: String,
     agent: Option<String>,
     agent_status: Option<String>,
+    terminal_title_stripped: Option<String>,
+    terminal_title: Option<String>,
 }
 impl Pane {
     fn caption(&self) -> String {
@@ -29,7 +31,14 @@ impl Pane {
         };
         redact(&format!(
             "{}   ·   {}   ·   {}",
-            self.pane_id,
+            self.terminal_title_stripped
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| self
+                    .terminal_title
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty()))
+                .unwrap_or(&self.pane_id),
             self.agent.as_deref().unwrap_or("终端"),
             status
         ))

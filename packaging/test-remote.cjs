@@ -40,7 +40,7 @@ const python = sync('python.exe',['-I','-B','-X','utf8','-c','import sys;print(s
 // An actual executable is needed for CreateProcess(['herdr','pane','list']).
 // The remote child's PATH contains only this folder, never the user's Herdr.
 const fake = path.join(bin,'herdr.cs');
-fs.writeFileSync(fake, 'class Fixture { static int Main(string[] a) { if (a.Length!=2 || a[0]!="pane" || a[1]!="list") return 99; System.Console.WriteLine(@"{""result"":{""panes"":[{""pane_id"":""w2:p2"",""agent"":""codex"",""agent_status"":""idle"",""workspace_id"":""w2""}]}}"); return 0; } }');
+fs.writeFileSync(fake, 'class Fixture { static int Main(string[] a) { if (a.Length!=2 || a[0]!="pane" || a[1]!="list") return 99; System.Console.WriteLine(@"{""result"":{""panes"":[{""pane_id"":""w2:p2"",""terminal_title_stripped"":""Build Panel"",""agent"":""codex"",""agent_status"":""idle"",""workspace_id"":""w2""}]}}"); return 0; } }');
 sync(path.join(process.env.SystemRoot,'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
   ['/nologo','/noconfig','/out:'+path.join(bin,'herdr.exe'),fake]);
 const remoteEnv = {

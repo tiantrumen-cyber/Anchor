@@ -71,6 +71,8 @@ fn loopback() {
         ("w2:p2", "w2", "codex", "idle")
     );
 
+    assert_eq!(p.name(), "Build Panel");
+
     let home = dir.join("remote-home");
     let skill = home.join(".codex/skills/anchor-report");
     assert!(!skill.exists());
@@ -218,7 +220,7 @@ fn desktop_flow(config: &Path) {
     click(&mut app, "关闭");
     app.act(Action::Expand(9));
     click(&mut app, "自动识别");
-    click(&mut app, "w2:p2");
+    click(&mut app, "Build Panel");
     let dest = app.board.tasks[0].destination().unwrap();
     assert_eq!((dest.server.as_str(), dest.pane.as_str()), (HOST, "w2:p2"));
     click(&mut app, "Codex 会话");

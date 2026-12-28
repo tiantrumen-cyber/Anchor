@@ -29,7 +29,8 @@ def panes():
     for pane in json.loads(data)["result"]["panes"]:
         result.append(dict(id=pane["pane_id"], agent=pane.get("agent") or "",
                            status=pane.get("agent_status") or "",
-                           workspace=pane.get("workspace_id") or ""))
+                           workspace=pane.get("workspace_id") or "",
+                           title=pane.get("terminal_title_stripped") or pane.get("terminal_title") or ""))
     return result
 
 

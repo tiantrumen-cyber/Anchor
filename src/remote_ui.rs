@@ -255,9 +255,19 @@ impl Anchor {
     }
     pub fn work_connection(&mut self, ui: &mut Ui, t: &Task) {
         let dest = t.destination();
-        let label = dest
-            .as_ref()
-            .map_or_else(|| "自动识别".to_string(), Target::label);
+        let label = dest.as_ref().map_or_else(
+            || "自动识别".to_string(),
+            |target| {
+                self.remote
+                    .hosts
+                    .get(&target.server)
+                    .and_then(|host| host.panes.iter().find(|pane| pane.id == target.pane))
+                    .map_or_else(
+                        || target.label(),
+                        |pane| format!("{} / {}", target.server, pane.name()),
+                    )
+            },
+        );
         let busy = t.execution.step().is_some();
         if self
             .remote
@@ -374,9 +384,20 @@ impl Host {
                         "waiting" => "等待输入",
                         other => other,
                     };
+                    let name = if self
+                        .panes
+                        .iter()
+                        .filter(|p| p.name() == pane.name())
+                        .count()
+                        > 1
+                    {
+                        format!("{} ({})", pane.name(), pane.id)
+                    } else {
+                        pane.name().to_string()
+                    };
                     let title = format!(
                         "{}  /  {}    {}    {status}",
-                        pane.workspace, pane.id, pane.agent
+                        pane.workspace, name, pane.agent
                     );
                     let selected = dest.is_some_and(|d| d.server == alias && d.pane == pane.id);
                     if crate::theme::choice(ui, selected, title).clicked() && !selected {

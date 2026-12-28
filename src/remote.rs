@@ -18,6 +18,15 @@ pub struct Pane {
     pub agent: String,
     pub status: String,
     pub workspace: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+impl Pane {
+    pub fn name(&self) -> &str {
+        let title = self.title.trim();
+        if title.is_empty() { &self.id } else { title }
+    }
 }
 
 /// Require a host alias, never a command line, URL, or user@host.
@@ -214,6 +223,20 @@ pub fn poll_since(alias: &str, cursors: &[(String, u32)]) -> Result<Vec<Update>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pane_title_and_fallback() {
+        let mut pane: Pane = serde_json::from_str(
+            r#"{"id":"w2:p2","agent":"codex","status":"idle","workspace":"w2","title":" Test Panel "}"#,
+        )
+        .unwrap();
+        assert_eq!(pane.name(), "Test Panel");
+        pane.title.clear();
+        assert_eq!(pane.name(), "w2:p2");
+        let old: Pane =
+            serde_json::from_str(r#"{"id":"w2:p3","agent":"","status":"","workspace":"w2"}"#)
+                .unwrap();
+        assert_eq!(old.name(), "w2:p3");
+    }
     #[test]
     fn aliases_and_runs_are_data() {
         assert!(valid_alias("build-02.lab_1"));
