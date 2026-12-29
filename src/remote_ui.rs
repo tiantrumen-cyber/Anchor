@@ -42,6 +42,15 @@ pub(crate) struct Connections {
     hosts: HashMap<String, Host>,
     pub mismatch: HashMap<u64, String>,
 }
+impl Connections {
+    pub(crate) fn has_unsaved_alias(&self) -> bool {
+        !self.alias.trim().is_empty()
+    }
+    pub(crate) fn discard_alias(&mut self) {
+        self.alias.clear();
+        self.note.clear();
+    }
+}
 fn spawn(ctx: &Context, alias: &str, job: Job) -> Channel {
     let (tx, rx) = mpsc::channel();
     let alias = alias.to_string();

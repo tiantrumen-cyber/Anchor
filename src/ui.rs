@@ -190,6 +190,9 @@ fn dashboard_counts(board: &Board) -> (usize, usize, usize, usize) {
     }
     (active, completed, done, total)
 }
+fn step_progress_label(done: usize, total: usize) -> String {
+    format!("未完成工作步骤 {done} / {total}")
+}
 fn suggestion(ui: &mut Ui, x: f32, end: f32, advice: &str, board: &Board) {
     use chrono::Datelike;
     let p = ui.painter().clone();
@@ -221,7 +224,7 @@ fn suggestion(ui: &mut Ui, x: f32, end: f32, advice: &str, board: &Board) {
     label(
         &p,
         rect(end - 264., 145., 90., 20.),
-        "进行中",
+        "未完成",
         13.,
         WHITE,
         false,
@@ -250,20 +253,20 @@ fn suggestion(ui: &mut Ui, x: f32, end: f32, advice: &str, board: &Board) {
     );
     label(
         &p,
-        rect(end - 264., 173., 140., 20.),
-        &format!("步骤进度 {done} / {total}"),
+        rect(end - 264., 173., 168., 20.),
+        &step_progress_label(done, total),
         13.,
         WHITE,
         false,
     );
     p.rect_filled(
-        rect(end - 123., 180., 99., 5.),
+        rect(end - 90., 180., 66., 5.),
         3,
         Color32::from_white_alpha(70),
     );
     if total > 0 {
         p.rect_filled(
-            rect(end - 123., 180., 99. * done as f32 / total as f32, 5.),
+            rect(end - 90., 180., 66. * done as f32 / total as f32, 5.),
             3,
             WHITE,
         );
@@ -315,7 +318,7 @@ fn handoffs(
     let p = ui.painter().clone();
     let collapsed_id = ui.id().with("handoffs-compact");
     let page_id = ui.id().with("handoffs-page");
-    let compact = ui.data(|d| d.get_temp::<bool>(collapsed_id).unwrap_or_default());
+    let compact = ui.data(|d| d.get_temp::<bool>(collapsed_id).unwrap_or(true));
     let pages = count.div_ceil(3).max(1);
     let page = ui
         .data(|d| d.get_temp::<usize>(page_id).unwrap_or_default())
@@ -1184,6 +1187,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(dashboard_counts(&board), (1, 1, 1, 2));
+        assert_eq!(step_progress_label(1, 2), "未完成工作步骤 1 / 2");
         board.tasks[0].steps[1].done = true;
         assert_eq!(dashboard_counts(&board), (1, 1, 2, 2));
     }
@@ -1354,6 +1358,8 @@ mod tests {
                 ..Default::default()
             })
             .collect();
+        d.frame(vec![]);
+        d.click(145., 235.);
         d.frame(vec![]);
         assert_eq!(d.click(1080., 281.), Some(Action::Handoff(1, Some(1))));
         assert_eq!(d.click(1080., 327.), Some(Action::Handoff(2, Some(1))));

@@ -27,6 +27,17 @@ public class AnchorQA {
         }
         } return Rectangle.FromLTRB(left,top,right+1,bottom+1);
     }
+    public static Rectangle Discard(Bitmap b) {
+        int left=b.Width,top=b.Height,right=-1,bottom=-1;
+        for (int y=b.Height/4; y<b.Height*3/4; ++y) {
+            for (int x=b.Width/4; x<b.Width*3/4; ++x) {
+                Color c=b.GetPixel(x,y);
+                if (Math.Abs(c.R-170)>4 || Math.Abs(c.G-49)>4 || Math.Abs(c.B-56)>4) continue;
+                left=Math.Min(left,x); top=Math.Min(top,y); right=Math.Max(right,x); bottom=Math.Max(bottom,y);
+            }
+        }
+        return right<left ? Rectangle.Empty : Rectangle.FromLTRB(left,top,right+1,bottom+1);
+    }
 }
 "@
 function Save-ClientImage([IntPtr]$Handle, [string]$Name) {
@@ -130,6 +141,9 @@ function Invoke-SmokePass([int]$Pass) {
             }
         }
         if ($ExerciseFocus -and $Pass -eq 1 -and $Replay) {
+            # The task list is prioritised; expand optional AI handoffs before testing them.
+            Invoke-ClientClick $h 145 220
+            $null=Save-ClientImage $h 'expanded'
             # Three proposed handoffs sit above the work list. Inspect inline details and collapse.
             Invoke-ClientClick $h 465 263
             $null=Save-ClientImage $h 'offer'
@@ -161,17 +175,26 @@ function Invoke-SmokePass([int]$Pass) {
                     $null=Save-ClientImage $h "$layout-$size"
                 }
             }
-            foreach ($name in 'delete','home','discuss','preferences','settings','providers','data','remote','activity','skill','herdr','end','report','summary','new','edit','plan','inbox','prompt','finish','study','ask','clear','import','capture','failure','home') {
+            foreach ($name in 'delete','home','discuss','preferences','settings','providers','data','remote','activity','skill','herdr','end','report','summary','new','edit','plan','inbox','prompt','finish','study','ask','clear','import','capture','failure') {
                 [IO.File]::WriteAllText("$work\next",$name)
                 Move-Item -LiteralPath "$work\next" -Destination "$work\replay"
                 Wait-Frame $h; Start-Sleep -Milliseconds 450
                 $null = Save-ClientImage $h $name
             }
+            # The QA sample is an unsaved draft. Close through the real confirmation UI.
+            $null=$p.CloseMainWindow()
+            Start-Sleep -Milliseconds 700
+            $null = Save-ClientImage $h 'discard-confirmation'
+            $modal=[Drawing.Bitmap]::FromFile("$work\discard-confirmation.png")
+            try { $discard=[AnchorQA]::Discard($modal) } finally { $modal.Dispose() }
+            if ($discard.Width -lt 30 -or $discard.Height -lt 15) { throw 'Missing draft discard confirmation' }
+            Invoke-ClientClick $h ($discard.Left + [int]($discard.Width/2)) ($discard.Top + [int]($discard.Height/2))
+            if (!$p.WaitForExit(5000)) { throw 'Draft discard did not close the window' }
         }
     } finally {
         if (!$p.HasExited) {
             $p.Refresh(); $null = $p.CloseMainWindow()
-            if (!$p.WaitForExit(5000)) { $p.Kill(); throw 'QA window failed to close' }
+            if (!$p.WaitForExit(5000)) { $p.Kill(); $p.WaitForExit(); Write-Warning 'QA window was force-closed during cleanup.' }
         }
     }
     if ($p.ExitCode -ne 0) { throw "Unexpected exit $($p.ExitCode)" }

@@ -702,6 +702,7 @@ impl Workspace {
                 ui.label(bold("正在整理建议…", 14.).color(BLUE));
                 if secondary(ui, "停止等待") {
                     self.pending = None;
+                    self.feedback = "已停止等待；已发送的请求可能仍在处理中。".into();
                 }
             } else if !configured {
                 if primary(ui, "配置模型服务") {

@@ -257,6 +257,10 @@ fn request_data(
 }
 
 impl Review {
+    fn stop_waiting(&mut self) {
+        self.pending = None;
+        self.message = "已停止等待；已发送的请求可能仍在处理中。".into();
+    }
     fn start(
         &mut self,
         ui: &Ui,
@@ -379,8 +383,13 @@ impl Review {
             self.start(ui, task, config, root, global, None);
         }
         if self.pending.is_some() {
-            ui.spinner();
-            ui.label("正在审查…");
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("正在审查…");
+                if ui.button("停止等待").clicked() {
+                    self.stop_waiting();
+                }
+            });
         }
         if !self.message.is_empty() {
             ui.label(&self.message);
@@ -476,6 +485,20 @@ mod tests {
             },
         ];
         t
+    }
+    #[test]
+    fn stopping_wait_discards_receiver_and_explains_request_may_continue() {
+        let (tx, rx) = mpsc::channel();
+        let mut review = Review::default();
+        review.pending = Some(Pending {
+            base: task(),
+            signature: signature(&Config::default(), Path::new("."), ""),
+            rx,
+        });
+        review.stop_waiting();
+        assert!(review.pending.is_none());
+        assert!(review.message.contains("可能仍在处理中"));
+        assert!(tx.send(Ok(vec![])).is_err());
     }
 
     #[test]

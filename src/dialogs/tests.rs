@@ -61,6 +61,65 @@ impl Driver {
     }
 }
 #[test]
+#[ignore = "requires an isolated ANCHOR_DATA_DIR and CODEX_HOME"]
+fn settings_navigation_preserves_or_explicitly_discards_edits() {
+    let root = std::path::PathBuf::from(std::env::var_os("ANCHOR_DATA_DIR").unwrap());
+    assert!(!root.exists());
+    assert_eq!(
+        std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from),
+        Some(root.clone())
+    );
+    assert_eq!(
+        root.parent().unwrap().canonicalize().unwrap(),
+        std::path::Path::new("target").canonicalize().unwrap()
+    );
+    let ctx = Context::default();
+    setup(&ctx);
+    let mut d = Driver {
+        ctx,
+        app: Anchor::new(),
+        close_requested: false,
+    };
+    d.app.act(Action::Settings);
+    d.click("返回工作台");
+    assert!(d.app.panel.is_none());
+    d.app.act(Action::Settings);
+    d.app.settings.reviewed.push("后台字段".into());
+    d.app.settings.servers.push("后台连接".into());
+    assert!(!d.app.settings_dirty());
+    d.app.memory = "未保存的工作习惯".into();
+    d.click("数据管理");
+    d.click("工作偏好");
+    assert_eq!(d.app.memory, "未保存的工作习惯");
+    d.click("返回工作台");
+    assert!(matches!(d.app.settings_leave, Some(SettingsLeave::Return)));
+    d.click("继续编辑");
+    assert!(d.app.settings_leave.is_none() && d.app.settings_dirty());
+    let escape = || eframe::egui::Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    d.frame(vec![escape()]);
+    assert!(matches!(d.app.settings_leave, Some(SettingsLeave::Return)));
+    d.frame(vec![escape()]);
+    assert!(d.app.settings_leave.is_none());
+    assert_eq!(d.app.memory, "未保存的工作习惯");
+    d.click("返回工作台");
+    d.click("放弃更改");
+    assert!(d.app.panel.is_none() && !d.app.settings_dirty());
+    d.app.act(Action::Settings);
+    d.app.settings.model = "待保存的模型".into();
+    assert!(d.app.guard_window_close());
+    d.click("继续编辑");
+    assert!(d.app.settings_dirty() && !d.close_requested);
+    assert!(d.app.guard_window_close());
+    d.click("放弃更改");
+    assert!(d.close_requested && !d.app.guard_window_close());
+}
+#[test]
 #[ignore = "requires an isolated ANCHOR_DATA_DIR"]
 fn workflows() {
     let path = std::path::PathBuf::from(std::env::var_os("ANCHOR_DATA_DIR").unwrap());
@@ -149,7 +208,7 @@ fn workflows() {
     d.click("配置模型服务");
     assert_eq!(d.app.panel, Some(Action::Settings));
     assert_eq!(d.app.tab, 1);
-    d.click("关闭");
+    d.click("返回工作台");
     let before = d.app.board.clone();
     d.app.config.endpoint = "https://example.invalid".into();
     d.app.act(Action::Discuss);

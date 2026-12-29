@@ -70,6 +70,11 @@ pub enum Action {
     Clear,
     Import,
 }
+enum SettingsLeave {
+    Return,
+    Action(Action),
+    Window,
+}
 struct Anchor {
     opportunities: opportunities::Discovery,
     selected: Option<u64>,
@@ -82,6 +87,7 @@ struct Anchor {
     tab: usize,
     followups: bool,
     connection: providers::Connection,
+    settings_leave: Option<SettingsLeave>,
     bridge: integrations::Bridge,
     herdr: herdr::HerdrState,
     remote: remote_ui::Connections,
@@ -157,6 +163,7 @@ impl Anchor {
             tab: 0,
             followups: true,
             connection: Default::default(),
+            settings_leave: None,
             bridge: Default::default(),
             herdr: Default::default(),
             remote: Default::default(),
@@ -311,7 +318,43 @@ impl Anchor {
         self.last_poll = Instant::now() - Duration::from_secs(60);
         true
     }
+    fn settings_dirty(&self) -> bool {
+        self.memory != self.board.memory
+            || self.vault != self.board.vault
+            || self.settings.endpoint != self.config.endpoint
+            || self.settings.model != self.config.model
+            || self.settings.protocol != self.config.protocol
+            || self.settings.provider != self.config.provider
+            || self.settings.inbox != self.config.inbox
+            || self.settings.sync_markdown != self.config.sync_markdown
+            || self.connection.has_unsaved()
+            || self.playbooks.has_unsaved()
+            || self.remote.has_unsaved_alias()
+    }
+    fn discard_settings(&mut self) {
+        self.settings = self.config.clone();
+        self.memory = self.board.memory.clone();
+        self.vault = self.board.vault.clone();
+        self.connection = Default::default();
+        self.playbooks = Default::default();
+        self.remote.discard_alias();
+    }
+    fn guard_window_close(&mut self) -> bool {
+        if self.panel == Some(Action::Settings) && self.settings_dirty() {
+            self.settings_leave = Some(SettingsLeave::Window);
+            true
+        } else if self.capture.active() && self.capture.has_unsaved() {
+            self.capture.request_window_close();
+            true
+        } else {
+            false
+        }
+    }
     fn act(&mut self, a: Action) {
+        if self.panel == Some(Action::Settings) && self.settings_dirty() {
+            self.settings_leave = Some(SettingsLeave::Action(a));
+            return;
+        }
         self.tab = 0;
         self.notice.clear();
         let cur = active(&self.board).cloned().unwrap_or_default();
@@ -591,6 +634,9 @@ impl eframe::App for Anchor {
     }
 
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.guard_window_close() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
         let sz = ctx.screen_rect().size() * ctx.zoom_factor();
         let scale = (sz.x / 1240.).min(sz.y / 848.).clamp(0.65, 1.4);
         if (scale - ctx.zoom_factor()).abs() > 0.002 {

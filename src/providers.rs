@@ -240,6 +240,11 @@ pub struct Connection {
     open: Option<&'static str>,
     failed: bool,
 }
+impl Connection {
+    pub(crate) fn has_unsaved(&self) -> bool {
+        !self.key.trim().is_empty() || self.forget
+    }
+}
 #[cfg(feature = "qa")]
 impl Connection {
     pub(crate) fn preview_options(&mut self) {

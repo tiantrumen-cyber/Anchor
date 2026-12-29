@@ -21,6 +21,24 @@ pub(crate) struct Capture {
     paste: String,
     dragging: Option<usize>,
     summary_steps: Vec<Step>,
+    confirm_leave: bool,
+    close_window: bool,
+}
+impl Capture {
+    pub(crate) fn active(&self) -> bool {
+        self.preparing || !self.raw.is_empty()
+    }
+    pub(crate) fn has_unsaved(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|t| !t.title.trim().is_empty() || !t.steps.is_empty())
+            || !self.paste.trim().is_empty()
+            || !self.feedback.trim().is_empty()
+    }
+    pub(crate) fn request_window_close(&mut self) {
+        self.confirm_leave = true;
+        self.close_window = true;
+    }
 }
 
 fn first_action(t: &Task) -> &str {
@@ -350,6 +368,11 @@ impl Anchor {
         let mut save = false;
         let mut back = false;
         let mut ask = false;
+        if !self.capture.confirm_leave
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            back = true;
+        }
         CentralPanel::default()
             .frame(Frame::NONE.fill(crate::theme::CANVAS))
             .show(ctx, |ui| {
@@ -539,6 +562,12 @@ impl Anchor {
                                 c.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                                 c.asking = None;
                             }
+                            if c.asking.is_some() {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label("正在等待 Codex 摘要；取消等待不会撤回已发送的提问。");
+                                });
+                            }
                             if !c.summary.is_empty() {
                                 if c.summary_steps != t.steps {
                                     ui.colored_label(
@@ -619,11 +648,39 @@ impl Anchor {
                     .unwrap_or_default();
                 self.save_capture(t);
             }
+        } else if back && self.capture.has_unsaved() {
+            self.capture.confirm_leave = true;
         } else if back {
             self.capture
                 .cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             self.capture = Default::default();
+        }
+        if self.capture.confirm_leave {
+            let response = Modal::new(Id::new("discard-capture")).show(ctx, |ui| {
+                ui.heading("放弃未保存的工作？");
+                ui.label("目标、步骤和未添加的粘贴内容尚未保存。");
+                ui.horizontal(|ui| {
+                    if secondary(ui, "继续编辑") {
+                        self.capture.confirm_leave = false;
+                        self.capture.close_window = false;
+                    }
+                    if crate::dialogs::danger(ui, "放弃并返回") {
+                        self.capture
+                            .cancel
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        let close_window = self.capture.close_window;
+                        self.capture = Default::default();
+                        if close_window {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                    }
+                });
+            });
+            if response.should_close() {
+                self.capture.confirm_leave = false;
+                self.capture.close_window = false;
+            }
         }
     }
     #[cfg(feature = "qa")]
@@ -823,6 +880,97 @@ impl Anchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires isolated ANCHOR_DATA_DIR and CODEX_HOME"]
+    fn capture_exit_protects_draft_and_window_close() {
+        let root = std::path::PathBuf::from(std::env::var_os("ANCHOR_DATA_DIR").unwrap());
+        assert!(!root.exists());
+        assert_eq!(
+            std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from),
+            Some(root.clone())
+        );
+        assert_eq!(
+            root.parent().unwrap().canonicalize().unwrap(),
+            std::path::Path::new("target").canonicalize().unwrap()
+        );
+        let mut app = Anchor::new();
+        let ctx = Context::default();
+        setup(&ctx);
+        let frame = |app: &mut Anchor, events: Vec<eframe::egui::Event>| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.manual_capture_page(ctx),
+            )
+        };
+        let click = |app: &mut Anchor, name: &str| {
+            let output = frame(app, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    epaint::Shape::Text(text) if text.galley.text() == name => {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let mut output = frame(app, vec![eframe::egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                output = frame(
+                    app,
+                    vec![
+                        eframe::egui::Event::PointerMoved(pos),
+                        eframe::egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            output
+        };
+        app.prepare_capture();
+        click(&mut app, "返回首页");
+        assert!(!app.capture.active());
+        app.input = "需要保留的目标".into();
+        app.prepare_capture();
+        app.capture.paste = "尚未添加的步骤".into();
+        click(&mut app, "返回首页");
+        assert!(app.capture.confirm_leave);
+        click(&mut app, "继续编辑");
+        assert!(!app.capture.confirm_leave && app.capture.paste.contains("尚未添加"));
+        click(&mut app, "返回首页");
+        frame(
+            &mut app,
+            vec![eframe::egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(!app.capture.confirm_leave && app.capture.has_unsaved());
+        assert!(app.guard_window_close());
+        let output = click(&mut app, "放弃并返回");
+        assert!(output.viewport_output.values().any(|o| {
+            o.commands
+                .iter()
+                .any(|c| matches!(c, ViewportCommand::Close))
+        }));
+        assert!(!app.guard_window_close());
+        app.input = "已保存的工作".into();
+        app.prepare_capture();
+        let task = app.capture.draft.clone().unwrap();
+        app.save_capture(task);
+        assert!(!app.capture.active() && !app.guard_window_close());
+    }
     #[test]
     #[ignore = "requires isolated ANCHOR_DATA_DIR and CODEX_HOME"]
     fn long_capture_keeps_save_and_back_visible_at_supported_sizes() {

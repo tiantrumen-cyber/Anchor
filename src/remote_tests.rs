@@ -229,7 +229,7 @@ fn desktop_flow(config: &Path) {
     find(&mut app, "已连接 · 1 个面板");
     click(&mut app, "部署或更新 Skill");
     find(&mut app, "已部署 anchor-report");
-    click(&mut app, "关闭");
+    click(&mut app, "返回工作台");
     app.act(Action::Expand(9));
     click(&mut app, "自动识别");
     click(&mut app, "Build Panel");

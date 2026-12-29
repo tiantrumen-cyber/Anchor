@@ -272,7 +272,11 @@ impl Anchor {
                         let close = ui
                             .horizontal(|ui| {
                                 ui.allocate_ui_with_layout(
-                                    vec2(ui.available_width() - 92., 44.),
+                                    vec2(
+                                        ui.available_width()
+                                            - if a == Action::Settings { 138. } else { 92. },
+                                        44.,
+                                    ),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
                                         ui.add(
@@ -289,7 +293,14 @@ impl Anchor {
                                     },
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    quiet(ui, "关闭")
+                                    quiet(
+                                        ui,
+                                        if a == Action::Settings {
+                                            "返回工作台"
+                                        } else {
+                                            "关闭"
+                                        },
+                                    )
                                 })
                                 .inner
                             })
@@ -386,6 +397,8 @@ impl Anchor {
                             self.task_footer(ui);
                         } else if preferences {
                             self.settings_footer(ui);
+                        } else if a == Action::Settings {
+                            note(ui, "此页操作即时保存；使用右上角返回工作台。");
                         } else if document {
                             self.document_footer(ui, ctx, &a);
                         }
@@ -401,12 +414,52 @@ impl Anchor {
             });
         if self.panel.as_ref() == Some(&a)
             && self.error.is_empty()
+            && self.settings_leave.is_none()
+            && !(a == Action::Settings && self.playbooks.is_confirming())
             && (page.inner || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)))
         {
-            self.notice.clear();
-            self.panel = matches!(a, Action::Import | Action::Clear).then_some(Action::Settings);
-            if self.panel.is_some() {
-                self.tab = 2;
+            if a == Action::Settings && self.settings_dirty() {
+                self.settings_leave = Some(SettingsLeave::Return);
+            } else {
+                self.notice.clear();
+                self.panel =
+                    matches!(a, Action::Import | Action::Clear).then_some(Action::Settings);
+                if self.panel.is_some() {
+                    self.tab = 2;
+                }
+            }
+        }
+        if self.settings_leave.is_some() {
+            let modal = Modal::new(Id::new("discard-settings")).show(ctx, |ui| {
+                ui.heading("放弃未保存的设置？");
+                ui.label("更改尚未保存。可以返回继续编辑并保存。");
+                ui.horizontal(|ui| {
+                    if secondary(ui, "继续编辑") {
+                        self.settings_leave = None;
+                    }
+                    if danger(ui, "放弃更改") {
+                        let intent = self.settings_leave.take();
+                        self.discard_settings();
+                        match intent {
+                            Some(SettingsLeave::Return) => {
+                                self.panel = None;
+                                self.notice.clear();
+                            }
+                            Some(SettingsLeave::Action(action)) => {
+                                self.panel = None;
+                                self.act(action);
+                            }
+                            Some(SettingsLeave::Window) => {
+                                self.panel = None;
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
+                            None => {}
+                        }
+                    }
+                });
+            });
+            if modal.should_close() {
+                self.settings_leave = None;
             }
         }
     }
@@ -907,6 +960,7 @@ impl Anchor {
     }
     fn settings_footer(&mut self, ui: &mut Ui) {
         rule(ui);
+        note(ui, "修改后请保存；返回前会确认是否放弃未保存的更改。");
         let save = ui
             .horizontal_wrapped(|ui| {
                 let save = primary(ui, "保存设置");

@@ -176,8 +176,40 @@ pub struct Editor {
     original: Option<String>,
     body: String,
     message: String,
+    pending_name: Option<String>,
 }
 impl Editor {
+    pub(crate) fn is_confirming(&self) -> bool {
+        self.pending_name.is_some()
+    }
+    pub(crate) fn has_unsaved(&self) -> bool {
+        match &self.original {
+            Some(old) => self.body != *old,
+            None => !self.name.trim().is_empty() || !self.body.trim().is_empty(),
+        }
+    }
+    fn choose(&mut self, root: &Path, name: String) {
+        if self.has_unsaved() {
+            self.pending_name = Some(name);
+        } else if name.is_empty() {
+            self.name.clear();
+            self.original = None;
+            self.body.clear();
+            self.message.clear();
+        } else {
+            self.open(root, name);
+        }
+    }
+    fn discard_and_switch(&mut self, root: &Path) {
+        if let Some(next) = self.pending_name.take() {
+            self.original = None;
+            self.body.clear();
+            self.name.clear();
+            if !next.is_empty() {
+                self.open(root, next);
+            }
+        }
+    }
     fn open(&mut self, root: &Path, name: String) {
         self.original = match read(root, &name) {
             Ok(s) => Some(s),
@@ -199,14 +231,13 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             for n in self.names.clone() {
                 if crate::theme::choice(ui, self.name == n, &n).clicked() {
-                    self.open(root, n)
+                    if self.name != n {
+                        self.choose(root, n);
+                    }
                 }
             }
             if crate::dialogs::secondary(ui, "新建类型") {
-                self.name.clear();
-                self.original = None;
-                self.body.clear();
-                self.message.clear();
+                self.choose(root, String::new());
             }
         });
         if self.original.is_none() {
@@ -232,11 +263,46 @@ impl Editor {
             }
         }
         ui.label(&self.message);
+        if self.pending_name.is_some() {
+            let modal =
+                egui::Modal::new(egui::Id::new("discard-type-preference")).show(ui.ctx(), |ui| {
+                    ui.heading("放弃未保存的类型偏好？");
+                    ui.label("切换前可以返回继续编辑或保存。");
+                    ui.horizontal(|ui| {
+                        if crate::dialogs::secondary(ui, "继续编辑") {
+                            self.pending_name = None;
+                        }
+                        if crate::dialogs::danger(ui, "放弃并切换") {
+                            self.discard_and_switch(root);
+                        }
+                    });
+                });
+            if modal.should_close() {
+                self.pending_name = None;
+            }
+        }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changing_type_requires_explicit_discard() {
+        let root = std::env::temp_dir().join(format!("pref-switch-{}", std::process::id()));
+        let mut editor = Editor::default();
+        editor.open(&root, "通用".into());
+        editor.body.push_str("\n未保存的修改");
+        editor.choose(&root, "技术调研".into());
+        assert_eq!(editor.name, "通用");
+        assert!(editor.has_unsaved() && editor.pending_name.is_some());
+        editor.pending_name = None;
+        assert!(editor.body.contains("未保存的修改"));
+        editor.choose(&root, "技术调研".into());
+        editor.discard_and_switch(&root);
+        assert_eq!(editor.name, "技术调研");
+        assert!(!editor.has_unsaved());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn preference_scope() {
         let dir = std::env::temp_dir().join(format!("pref-{}", std::process::id()));
