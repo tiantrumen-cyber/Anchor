@@ -1,5 +1,7 @@
 # Anchor 工作约定
 
+- UI system: cerulean-air
+
 本仓库后续任务默认沿用以下分工，无需用户重复说明。
 
 ## 面板分工

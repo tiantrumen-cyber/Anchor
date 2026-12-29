@@ -45,7 +45,7 @@ fn shade(from: Color32, to: Color32, fraction: f32) -> Color32 {
 }
 fn action(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) -> bool {
     let enabled = ui.is_enabled();
-    let solid = fill == TEAL || fill == RUST;
+    let solid = fill == TEAL || fill == crate::theme::PRIMARY || fill == RUST || fill == INK;
     let hover = if solid {
         shade(fill, INK, 0.18)
     } else if ink == RUST {
@@ -78,7 +78,11 @@ fn action(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) -> bool {
                 } else {
                     MUTED
                 };
-                state.bg_stroke = Stroke::new(1_f32, edge);
+                state.bg_stroke = if fill == Color32::TRANSPARENT || solid {
+                    Stroke::NONE
+                } else {
+                    Stroke::new(1_f32, edge)
+                };
             }
             let text = if solid || fill == TINT {
                 strong(text, 15.)
@@ -89,7 +93,7 @@ fn action(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) -> bool {
                 Button::new(text.color(if enabled { ink } else { MUTED }))
                     .frame(true)
                     .min_size(vec2(44., if solid { 42. } else { 38. }))
-                    .corner_radius(8),
+                    .corner_radius(22),
             )
         })
         .inner
@@ -100,7 +104,7 @@ fn action(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) -> bool {
     response.clicked()
 }
 pub(crate) fn primary(ui: &mut Ui, text: &str) -> bool {
-    action(ui, text, TEAL, WHITE)
+    action(ui, text, crate::theme::PRIMARY, WHITE)
 }
 pub(crate) fn secondary(ui: &mut Ui, text: &str) -> bool {
     action(ui, text, WHITE, INK)
@@ -119,9 +123,9 @@ fn input(ui: &mut Ui, edit: TextEdit<'_>) -> Response {
             v.extreme_bg_color = WHITE;
             v.widgets.inactive.bg_stroke = Stroke::new(1_f32, crate::theme::EDGE);
             v.widgets.hovered.bg_stroke = Stroke::new(1_f32, MUTED);
-            v.widgets.inactive.corner_radius = 8.into();
-            v.widgets.hovered.corner_radius = 8.into();
-            v.widgets.active.corner_radius = 8.into();
+            v.widgets.inactive.corner_radius = 16.into();
+            v.widgets.hovered.corner_radius = 16.into();
+            v.widgets.active.corner_radius = 16.into();
             v.selection.stroke = Stroke::new(1.5_f32, TEAL);
             ui.add(
                 edit.font(FontId::proportional(16.))
@@ -180,34 +184,30 @@ fn multiline(ui: &mut Ui, s: &mut String, n: usize, hint: &str) {
 }
 impl Anchor {
     fn tabs(&mut self, ui: &mut Ui, labels: &[&str]) {
-        let mut selected = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.;
-            for (n, label) in labels.iter().enumerate() {
-                let active = self.tab == n;
-                let item = ui.scope(|ui| {
-                    action(
-                        ui,
-                        label,
-                        if active { TINT } else { Color32::TRANSPARENT },
-                        if active { TEAL } else { MUTED },
-                    )
-                });
-                if item.inner {
-                    self.tab = n;
-                    self.notice.clear();
-                }
-                if active {
-                    selected = Some(item.response.rect.x_range());
-                }
-            }
-        });
-        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.), Sense::hover());
-        ui.painter()
-            .hline(bar.x_range(), bar.center().y, (1_f32, LINE));
-        if let Some(range) = selected {
-            ui.painter().hline(range, bar.center().y, (3_f32, TEAL));
-        }
+        Frame::new()
+            .fill(WHITE)
+            .corner_radius(24)
+            .inner_margin(5)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.;
+                    for (n, label) in labels.iter().enumerate() {
+                        let active = self.tab == n;
+                        let item = ui.scope(|ui| {
+                            action(
+                                ui,
+                                label,
+                                if active { INK } else { Color32::TRANSPARENT },
+                                if active { WHITE } else { MUTED },
+                            )
+                        });
+                        if item.inner {
+                            self.tab = n;
+                            self.notice.clear();
+                        }
+                    }
+                })
+            });
         ui.add_space(8.);
     }
     pub fn dialog(&mut self, ctx: &Context) {
@@ -234,14 +234,21 @@ impl Anchor {
         };
         let id = Id::new(("page", std::mem::discriminant(&a), title));
         let page = CentralPanel::default()
-            .frame(Frame::NONE.fill(WHITE))
+            .frame(Frame::NONE.fill(crate::theme::CANVAS))
             .show(ctx, |ui| {
                 // Keep dimensions in points. Margin uses i8 and cannot represent wide gutters.
                 let outer = ui.available_rect_before_wrap().shrink2(vec2(24., 32.));
                 let column = Rect::from_center_size(
                     outer.center(),
-                    vec2(outer.width().min(880.), outer.height()),
+                    vec2(
+                        outer
+                            .width()
+                            .min(if a == Action::Settings { 1080. } else { 880. }),
+                        outer.height(),
+                    ),
                 );
+                ui.painter()
+                    .rect_filled(column.expand2(vec2(18., 12.)), 24, WHITE);
                 ui.scope_builder(
                     UiBuilder::new()
                         .id_salt(id)
@@ -261,14 +268,24 @@ impl Anchor {
                         ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(1.5_f32, TEAL);
                         ui.visuals_mut().widgets.inactive.bg_stroke =
                             Stroke::new(1_f32, crate::theme::EDGE);
-                        ui.visuals_mut().widgets.inactive.corner_radius = 8.into();
+                        ui.visuals_mut().widgets.inactive.corner_radius = 20.into();
                         let close = ui
                             .horizontal(|ui| {
                                 ui.allocate_ui_with_layout(
                                     vec2(ui.available_width() - 92., 44.),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
-                                        ui.add(Label::new(strong(title, 28.)).truncate());
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(title)
+                                                    .font(FontId::new(
+                                                        32.,
+                                                        FontFamily::Name("Display".into()),
+                                                    ))
+                                                    .color(INK),
+                                            )
+                                            .truncate(),
+                                        );
                                     },
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -278,10 +295,68 @@ impl Anchor {
                             })
                             .inner;
                         ui.add_space(4.);
+                        if a == Action::Settings {
+                            SidePanel::left("settings-navigation")
+                                .exact_width(196.)
+                                .resizable(false)
+                                .show_separator_line(false)
+                                .frame(
+                                    Frame::new()
+                                        .fill(PALE)
+                                        .corner_radius(20)
+                                        .outer_margin(Margin {
+                                            left: 0,
+                                            right: 20,
+                                            top: 0,
+                                            bottom: 0,
+                                        })
+                                        .inner_margin(10),
+                                )
+                                .show_inside(ui, |ui| {
+                                    ui.label(RichText::new("工作区设置").size(14.).color(MUTED));
+                                    ui.add_space(8.);
+                                    for (n, label) in
+                                        ["工作偏好", "模型服务", "数据管理", "远程连接"]
+                                            .iter()
+                                            .enumerate()
+                                    {
+                                        let active = self.tab == n;
+                                        let (r, response) = ui.allocate_exact_size(
+                                            vec2(ui.available_width(), 40.),
+                                            Sense::click(),
+                                        );
+                                        response.widget_info(|| {
+                                            WidgetInfo::labeled(WidgetType::Button, true, *label)
+                                        });
+                                        if active
+                                            || response.hovered()
+                                            || response.is_pointer_button_down_on()
+                                        {
+                                            ui.painter().rect_filled(
+                                                r,
+                                                14,
+                                                if active { TINT } else { WHITE },
+                                            );
+                                        }
+                                        ui.painter().text(
+                                            r.left_center() + vec2(12., 0.),
+                                            Align2::LEFT_CENTER,
+                                            *label,
+                                            FontId::proportional(15.),
+                                            if active { TEAL } else { MUTED },
+                                        );
+                                        focus_ring(ui, &response);
+                                        #[cfg(test)]
+                                        tests::track(label, &response);
+                                        if response.clicked() {
+                                            self.tab = n;
+                                            self.notice.clear();
+                                        }
+                                    }
+                                });
+                        }
                         match &a {
-                            Action::Settings => {
-                                self.tabs(ui, &["工作偏好", "模型服务", "数据管理", "远程连接"])
-                            }
+                            Action::Settings => {}
                             Action::Activity => {
                                 self.tabs(ui, &["待确认", "接入 Codex", "Herdr 面板"])
                             }

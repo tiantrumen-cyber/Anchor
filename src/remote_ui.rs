@@ -263,37 +263,45 @@ impl Anchor {
             let host = self.remote.hosts.entry(alias.clone()).or_default();
             let mut remove = false;
             ui.push_id(&alias, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        eframe::egui::RichText::new(&alias)
-                            .size(16.)
-                            .color(INK)
-                            .strong(),
-                    );
-                    if host.command.is_some() {
-                        ui.spinner();
-                        hint(ui, "正在等待服务器响应…");
-                    } else {
-                        if secondary(ui, "检查连接") {
-                            host.command = Some(spawn(ui.ctx(), &alias, Job::List));
+                eframe::egui::Frame::new()
+                    .fill(crate::theme::PALE)
+                    .corner_radius(14)
+                    .inner_margin(14)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                eframe::egui::RichText::new(&alias)
+                                    .size(16.)
+                                    .color(INK)
+                                    .strong(),
+                            );
+                            if host.command.is_some() {
+                                ui.spinner();
+                                hint(ui, "正在等待服务器响应…");
+                            } else {
+                                if secondary(ui, "检查连接") {
+                                    host.command = Some(spawn(ui.ctx(), &alias, Job::List));
+                                }
+                                if secondary(ui, "部署或更新 Skill") {
+                                    host.command = Some(spawn(ui.ctx(), &alias, Job::Deploy));
+                                }
+                                remove = quiet(ui, "移除连接");
+                            }
+                        });
+                        if host.command.is_none() && !host.message.is_empty() {
+                            if host.message.starts_with("已连接")
+                                || host.message.starts_with("已部署")
+                            {
+                                ui.colored_label(TEAL, &host.message);
+                            } else {
+                                ui.colored_label(RUST, format!("未完成 · {}", host.message));
+                            }
                         }
-                        if secondary(ui, "部署或更新 Skill") {
-                            host.command = Some(spawn(ui.ctx(), &alias, Job::Deploy));
+                        if !host.problem.is_empty() {
+                            ui.colored_label(RUST, format!("同步失败 · {}", host.problem));
                         }
-                        remove = quiet(ui, "移除连接");
-                    }
-                });
-                if host.command.is_none() && !host.message.is_empty() {
-                    if host.message.starts_with("已连接") || host.message.starts_with("已部署")
-                    {
-                        ui.colored_label(TEAL, &host.message);
-                    } else {
-                        ui.colored_label(RUST, format!("未完成 · {}", host.message));
-                    }
-                }
-                if !host.problem.is_empty() {
-                    ui.colored_label(RUST, format!("同步失败 · {}", host.problem));
-                }
+                    });
             });
             if remove {
                 if self

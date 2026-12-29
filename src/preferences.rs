@@ -198,11 +198,11 @@ impl Editor {
         ui.label("通用规则适用于所有工作。添加工作时还会加载所选类型的 Markdown 文件。");
         ui.horizontal_wrapped(|ui| {
             for n in self.names.clone() {
-                if ui.selectable_label(self.name == n, &n).clicked() {
+                if crate::theme::choice(ui, self.name == n, &n).clicked() {
                     self.open(root, n)
                 }
             }
-            if ui.button("新建类型").clicked() {
+            if crate::dialogs::secondary(ui, "新建类型") {
                 self.name.clear();
                 self.original = None;
                 self.body.clear();
@@ -210,14 +210,18 @@ impl Editor {
             }
         });
         if self.original.is_none() {
-            ui.text_edit_singleline(&mut self.name);
+            ui.add_sized(
+                [ui.available_width(), 40.],
+                egui::TextEdit::singleline(&mut self.name).margin(egui::Margin::symmetric(14, 9)),
+            );
         }
         ui.add(
             egui::TextEdit::multiline(&mut self.body)
                 .desired_width(f32::INFINITY)
-                .desired_rows(4),
+                .desired_rows(4)
+                .margin(12),
         );
-        if ui.button("保存类型偏好").clicked() {
+        if crate::dialogs::primary(ui, "保存类型偏好") {
             match save(root, &self.name, self.original.as_deref(), &self.body) {
                 Ok(()) => {
                     self.names = categories(root);

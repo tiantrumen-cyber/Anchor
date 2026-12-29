@@ -354,7 +354,7 @@ fn block(ui: &mut Ui, fill: Color32, f: impl FnOnce(&mut Ui)) {
     Frame::new()
         .fill(fill)
         .inner_margin(16)
-        .corner_radius(12)
+        .corner_radius(24)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             f(ui)
@@ -399,12 +399,15 @@ impl Anchor {
         let mut nav = None;
         let mut change = None;
         CentralPanel::default()
-            .frame(Frame::new().fill(WHITE))
+            .frame(Frame::new().fill(crate::theme::CANVAS))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8., 0.);
                 ui.visuals_mut().override_text_color = Some(INK);
                 ui.visuals_mut().extreme_bg_color = WHITE;
                 Frame::new()
+                    .fill(WHITE)
+                    .corner_radius(24)
+                    .outer_margin(Margin::symmetric(16, 8))
                     .inner_margin(Margin::symmetric(24, 16))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -423,20 +426,12 @@ impl Anchor {
                                 },
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(
-                                        Button::new(
-                                            RichText::new("删除工作").size(15.).color(RUST),
-                                        )
-                                        .min_size(vec2(84., 40.))
-                                        .frame(true)
-                                        .stroke(Stroke::new(1_f32, RUST)),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    nav = Some(Action::Delete(id))
-                                }
+                                ui.menu_button("更多", |ui| {
+                                    if crate::dialogs::danger(ui, "删除工作") {
+                                        nav = Some(Action::Delete(id));
+                                        ui.close_menu();
+                                    }
+                                });
                                 if quiet(ui, "设置") {
                                     nav = Some(Action::Settings)
                                 }
@@ -446,22 +441,40 @@ impl Anchor {
                             });
                         });
                     });
-                divider(ui);
                 ui.spacing_mut().item_spacing = vec2(8., 8.);
                 let width = crate::theme::support_width(ui.available_width());
                 SidePanel::left(Id::new(("work_chat", id)))
                     .exact_width(width)
                     .resizable(false)
-                    .show_separator_line(true)
-                    .frame(Frame::new().fill(PALE).inner_margin(24))
+                    .show_separator_line(false)
+                    .frame(
+                        Frame::new()
+                            .fill(crate::theme::CANVAS)
+                            .inner_margin(Margin::symmetric(8, 8)),
+                    )
                     .show_inside(ui, |ui| {
-                        self.work
-                            .chat(ui, ctx, &task, &self.config, self.store.root(), &mut nav);
+                        Frame::new()
+                            .fill(WHITE)
+                            .corner_radius(24)
+                            .inner_margin(24)
+                            .show(ui, |ui| {
+                                ui.set_min_height(ui.available_height());
+                                self.work.chat(
+                                    ui,
+                                    ctx,
+                                    &task,
+                                    &self.config,
+                                    self.store.root(),
+                                    &mut nav,
+                                );
+                            });
                     });
                 CentralPanel::default()
                     .frame(
                         Frame::new()
                             .fill(WHITE)
+                            .corner_radius(24)
+                            .outer_margin(Margin::symmetric(8, 8))
                             .inner_margin(Margin::symmetric(24, 24)),
                     )
                     .show_inside(ui, |ui| {
@@ -611,18 +624,20 @@ impl Workspace {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width() - 12.);
                 if busy {
-                    block(ui, WHITE, |ui| {
+                    block(ui, PALE, |ui| {
                         muted(ui, "你");
                         ui.label(RichText::new(&self.input).size(16.));
                     });
                 } else if let Some((q, a)) = &self.exchange {
-                    block(ui, WHITE, |ui| {
+                    block(ui, PALE, |ui| {
                         muted(ui, "你");
                         ui.label(RichText::new(q).size(16.));
                     });
                     ui.add_space(8.);
-                    ui.label(bold("Anchor", 16.));
-                    ui.label(RichText::new(a).size(16.));
+                    block(ui, TINT, |ui| {
+                        ui.label(bold("Anchor", 16.).color(TEAL));
+                        ui.label(RichText::new(a).size(16.));
+                    });
                 } else {
                     divider(ui);
                     ui.add_space(8.);

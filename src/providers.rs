@@ -259,24 +259,27 @@ fn option_row(ui: &mut Ui, title: &str, selected: bool, expanded: Option<bool>) 
     } else {
         WHITE
     };
-    p.rect_filled(rect, 8, bg);
+    let radius = if expanded.is_some() { 20 } else { 14 };
+    p.rect_filled(rect, radius, bg);
     {
         let focused = r.has_focus() || expanded == Some(true);
-        p.rect_stroke(
-            rect,
-            8,
-            Stroke::new(
-                if focused { 1.7_f32 } else { 1_f32 },
-                if focused {
-                    TEAL
-                } else if r.hovered() {
-                    MUTED
-                } else {
-                    crate::theme::EDGE
-                },
-            ),
-            StrokeKind::Inside,
-        );
+        if expanded.is_some() || focused {
+            p.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(
+                    if focused { 1.7_f32 } else { 1_f32 },
+                    if focused {
+                        TEAL
+                    } else if r.hovered() {
+                        MUTED
+                    } else {
+                        crate::theme::EDGE
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+        }
     }
     let icon = rect.right_center() - vec2(21., 0.);
     let style = if selected {
@@ -356,7 +359,7 @@ fn chooser(
                     Frame::NONE
                         .fill(WHITE)
                         .stroke(Stroke::new(1_f32, LINE))
-                        .corner_radius(10)
+                        .corner_radius(20)
                         .inner_margin(6)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing = vec2(6., 3.);
@@ -530,7 +533,7 @@ impl Anchor {
         ui.add_space(6.);
         ui.label(
             RichText::new(
-                "添加工作时发送原话和偏好。单项讨论仅使用当前工作，调整安排会发送未完成工作摘要。",
+                "手动创建工作不会自动发送内容。主动请求审查或讨论时才发送相关工作与偏好。",
             )
             .size(14.)
             .color(MUTED),

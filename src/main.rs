@@ -489,7 +489,7 @@ impl eframe::App for Anchor {
         let Some(key) = parts.next() else { return };
         if let Some((w, h)) = match key {
             "compact-size" => Some((900., 616.)),
-            "wide-size" => Some((1320., 744.)),
+            "wide-size" => Some((1280., 800.)),
             "default-size" => Some((1160., 794.)),
             _ => None,
         } {

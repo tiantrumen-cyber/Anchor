@@ -351,17 +351,50 @@ impl Anchor {
         let mut back = false;
         let mut ask = false;
         CentralPanel::default()
-            .frame(Frame::NONE.fill(WHITE))
+            .frame(Frame::NONE.fill(crate::theme::CANVAS))
             .show(ctx, |ui| {
                 let outer = ui.available_rect_before_wrap().shrink2(vec2(24., 24.));
                 let bounds = Rect::from_center_size(
                     outer.center(),
                     vec2(outer.width().min(900.), outer.height()),
                 );
+                ui.painter()
+                    .rect_filled(bounds.expand2(vec2(18., 8.)), 24, WHITE);
                 ui.scope_builder(UiBuilder::new().max_rect(bounds), |ui| {
+                    TopBottomPanel::bottom("capture-footer")
+                        .resizable(false)
+                        .frame(
+                            Frame::new()
+                                .fill(WHITE)
+                                .inner_margin(Margin::symmetric(4, 10)),
+                        )
+                        .show_inside(ui, |ui| {
+                            let c = &self.capture;
+                            let ready = c.paste.trim().is_empty()
+                                && c.draft.as_ref().is_some_and(|t| {
+                                    !t.title.trim().is_empty()
+                                        && t.steps.iter().all(|s| !s.text.trim().is_empty())
+                                });
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled_ui(ready, |ui| primary(ui, "保存工作")).inner
+                                {
+                                    save = true;
+                                }
+                                if secondary(ui, "返回首页") {
+                                    back = true;
+                                }
+                                if !c.paste.trim().is_empty() {
+                                    ui.colored_label(RUST, "请先添加粘贴的步骤");
+                                }
+                            });
+                        });
                     ScrollArea::vertical().show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(8., 10.);
-                        ui.heading(RichText::new("新建工作").color(INK));
+                        ui.label(
+                            RichText::new("新建工作")
+                                .font(FontId::new(32., FontFamily::Name("Display".into())))
+                                .color(INK),
+                        );
                         ui.label("先确定目标和步骤；需要时可以询问 Codex 或请求 AI 审查。");
                         let c = &mut self.capture;
                         let t = c.draft.get_or_insert_with(|| Task {
@@ -369,10 +402,11 @@ impl Anchor {
                             ..Default::default()
                         });
                         if ui
-                            .add(
+                            .add_sized(
+                                [ui.available_width(), 40.],
                                 TextEdit::singleline(&mut t.title)
                                     .hint_text("工作目标")
-                                    .desired_width(f32::INFINITY),
+                                    .margin(Margin::symmetric(14, 9)),
                             )
                             .changed()
                         {
@@ -398,6 +432,7 @@ impl Anchor {
                             TextEdit::multiline(&mut c.paste)
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY)
+                                .margin(12)
                                 .hint_text("每行一个步骤，支持数字序号和列表标记"),
                         );
                         if secondary(ui, "添加粘贴的步骤") {
@@ -407,6 +442,7 @@ impl Anchor {
                         let mut remove = None;
                         let mut move_row = None;
                         let mut focus = None;
+                        let step_count = t.steps.len();
                         for (i, step) in t.steps.iter_mut().enumerate() {
                             ui.push_id(i, |ui| {
                                 let row = ui.horizontal(|ui| {
@@ -414,19 +450,24 @@ impl Anchor {
                                     if handle.drag_started() {
                                         c.dragging = Some(i);
                                     }
-                                    ui.add(
-                                        TextEdit::singleline(&mut step.text).desired_width(260.),
+                                    ui.add_sized(
+                                        [260., 40.],
+                                        TextEdit::singleline(&mut step.text)
+                                            .margin(Margin::symmetric(14, 9)),
                                     );
-                                    if ui.button("上移").clicked() && i > 0 {
+                                    if ui.add_enabled_ui(i > 0, |ui| quiet(ui, "上移")).inner {
                                         move_row = Some((i, i - 1));
                                     }
-                                    if ui.button("下移").clicked() {
+                                    if ui
+                                        .add_enabled_ui(i + 1 < step_count, |ui| quiet(ui, "下移"))
+                                        .inner
+                                    {
                                         move_row = Some((i, i + 1));
                                     }
-                                    if ui.button("细化").clicked() {
+                                    if quiet(ui, "细化") {
                                         focus = Some(i);
                                     }
-                                    if ui.button("删除").clicked() {
+                                    if quiet(ui, "删除") {
                                         remove = Some(i);
                                     }
                                 });
@@ -437,10 +478,11 @@ impl Anchor {
                                         move_row = Some((from, i));
                                     }
                                 }
-                                ui.add(
+                                ui.add_sized(
+                                    [ui.available_width(), 40.],
                                     TextEdit::singleline(&mut step.detail)
                                         .hint_text("说明（可选）")
-                                        .desired_width(f32::INFINITY),
+                                        .margin(Margin::symmetric(14, 9)),
                                 );
                             });
                         }
@@ -461,7 +503,8 @@ impl Anchor {
                         ui.add(
                             TextEdit::multiline(&mut c.feedback)
                                 .desired_rows(2)
-                                .desired_width(f32::INFINITY),
+                                .desired_width(f32::INFINITY)
+                                .margin(12),
                         );
                         if !c.feedback.trim().is_empty() && ui.button("记入类型偏好").clicked()
                         {
@@ -547,23 +590,6 @@ impl Anchor {
                                 .retain(|(kind, _)| kind != "Codex 摘要" && kind != "本次安排要求");
                             *t = updated;
                         }
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled_ui(
-                                    c.paste.trim().is_empty()
-                                        && !t.title.trim().is_empty()
-                                        && t.steps.iter().all(|s| !s.text.trim().is_empty()),
-                                    |ui| primary(ui, "保存工作"),
-                                )
-                                .inner
-                            {
-                                save = true;
-                            }
-                            if secondary(ui, "返回首页") {
-                                back = true;
-                            }
-                        });
                     })
                 });
             });
@@ -797,6 +823,54 @@ impl Anchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires isolated ANCHOR_DATA_DIR and CODEX_HOME"]
+    fn long_capture_keeps_save_and_back_visible_at_supported_sizes() {
+        let root = std::path::PathBuf::from(std::env::var_os("ANCHOR_DATA_DIR").unwrap());
+        assert!(!root.exists());
+        assert_eq!(
+            std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from),
+            Some(root.clone())
+        );
+        assert_eq!(
+            root.parent().unwrap().canonicalize().unwrap(),
+            std::path::Path::new("target").canonicalize().unwrap()
+        );
+        let mut app = Anchor::new();
+        app.input = "长计划".into();
+        app.prepare_capture();
+        app.capture.draft.as_mut().unwrap().steps = (0..50)
+            .map(|i| Step {
+                text: format!("步骤 {i}"),
+                ..Default::default()
+            })
+            .collect();
+        let ctx = Context::default();
+        setup(&ctx);
+        for size in [vec2(1280., 800.), vec2(900., 616.)] {
+            let out = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ctx| app.manual_capture_page(ctx),
+            );
+            for label in ["保存工作", "返回首页"] {
+                let position = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        epaint::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {label}"));
+                assert!(
+                    position.y > size.y * 0.7 && position.y < size.y,
+                    "{label}: {position:?}"
+                );
+            }
+        }
+    }
     #[test]
     fn manual_paste_and_sort_preserve_steps() {
         let mut steps = pasted_steps("1. 收集资料\n- 核对结果\n3、输出报告\n• 人工验收\n\n");

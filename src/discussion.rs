@@ -264,15 +264,22 @@ impl Anchor {
             Frame::new()
                 .fill(PALE)
                 .inner_margin(16)
-                .corner_radius(12)
+                .corner_radius(24)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     note(ui, "你");
                     ui.label(RichText::new(question).size(16.).color(INK));
                 });
             ui.add_space(8.);
-            ui.label(title("Anchor", 16.).color(TEAL));
-            ui.label(RichText::new(&answer.reply).size(16.).color(INK));
+            Frame::new()
+                .fill(TINT)
+                .inner_margin(16)
+                .corner_radius(24)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(title("Anchor", 16.).color(TEAL));
+                    ui.label(RichText::new(&answer.reply).size(16.).color(INK));
+                });
         }
         if !state.error.is_empty() {
             ui.label(title(&state.error, 14.).color(RUST));
@@ -285,7 +292,7 @@ impl Anchor {
             Frame::new()
                 .fill(TINT)
                 .inner_margin(16)
-                .corner_radius(12)
+                .corner_radius(24)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(title("建议顺序", 18.));

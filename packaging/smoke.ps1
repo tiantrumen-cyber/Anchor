@@ -18,10 +18,11 @@ public class AnchorQA {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
     public static Rectangle Prompt(Bitmap b) {
         int left=b.Width,top=b.Height,right=0,bottom=0;
-        for (int y=0; y<b.Height*3/4; ++y) { int run=0;
+        // The add button is below the hero. Restrict the search to avoid its gradient.
+        for (int y=b.Height/4; y<b.Height*3/4; ++y) { int run=0;
         for (int x=b.Width/2; x<b.Width; ++x) {
             Color c=b.GetPixel(x,y);
-            if (Math.Abs(c.R-64)>6 || Math.Abs(c.G-95)>6 || Math.Abs(c.B-85)>6) {run=0; continue;} if (++run < 45) continue;
+            if (Math.Abs(c.R-2)>4 || Math.Abs(c.G-119)>4 || Math.Abs(c.B-181)>4) {run=0; continue;} if (++run < 45) continue;
             left=Math.Min(left,x-run+1);top=Math.Min(top,y);right=Math.Max(right,x);bottom=Math.Max(bottom,y);
         }
         } return Rectangle.FromLTRB(left,top,right+1,bottom+1);

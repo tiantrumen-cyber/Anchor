@@ -1,14 +1,8 @@
 //! First-run walkthrough. It never creates tasks or sends data.
 use crate::Anchor;
+use crate::theme::{INK, LINE, MUTED, PRIMARY, TEAL, TINT as MINT, WHITE};
 use eframe::egui::*;
 
-const INK: Color32 = Color32::from_rgb(23, 43, 51);
-const MUTED: Color32 = Color32::from_rgb(81, 99, 107);
-const TEAL: Color32 = Color32::from_rgb(8, 119, 111);
-const LINE: Color32 = Color32::from_rgb(217, 226, 228);
-const MINT: Color32 = Color32::from_rgb(228, 244, 240);
-const WHITE: Color32 = Color32::WHITE;
-const SUN: Color32 = Color32::from_rgb(242, 170, 108);
 
 struct Page {
     title: &'static str,
@@ -59,14 +53,14 @@ fn button(ui: &mut Ui, at: Pos2, width: f32, caption: &str, primary: bool) -> bo
     let p = ui.painter();
     let hot = response.hovered() || response.has_focus();
     let bg = match (primary, hot, response.is_pointer_button_down_on()) {
-        (true, _, true) => Color32::from_rgb(5, 77, 73),
-        (true, true, _) => Color32::from_rgb(6, 98, 92),
-        (true, _, _) => TEAL,
+        (true, _, true) => INK,
+        (true, true, _) => TEAL,
+        (true, _, _) => PRIMARY,
         (false, _, true) => LINE,
         (false, true, _) => MINT,
         _ => WHITE,
     };
-    p.rect_filled(r, 10, bg);
+    p.rect_filled(r, 24, bg);
     if response.has_focus() {
         p.rect_stroke(
             r.expand(2.),
@@ -90,7 +84,7 @@ fn illustration(p: &Painter, c: Pos2, step: usize) {
     let at = |x: f32, y: f32| c + vec2(x, y);
     let box_at = |x, y, w, h| Rect::from_min_size(at(x, y), vec2(w, h));
     p.circle_filled(c, 209., MINT);
-    p.circle_filled(at(114., -134.), 47., SUN);
+    p.circle_filled(at(114., -134.), 47., crate::theme::PALE);
     for (x, y) in [(-163., -95.), (-134., -116.), (-120., -88.)] {
         p.add(Shape::line(
             vec![
@@ -104,8 +98,8 @@ fn illustration(p: &Painter, c: Pos2, step: usize) {
         ));
     }
     for (i, col) in [
-        Color32::from_rgb(166, 219, 207),
-        Color32::from_rgb(101, 184, 174),
+        LINE,
+        crate::theme::EDGE,
         TEAL,
     ]
     .into_iter()
@@ -122,7 +116,7 @@ fn illustration(p: &Painter, c: Pos2, step: usize) {
     p.rect_filled(
         box_at(-95., -125., 230., 288.),
         17,
-        Color32::from_rgb(181, 222, 212),
+        crate::theme::EDGE,
     );
     let page = box_at(-110., -141., 230., 288.);
     p.rect_filled(page, 17, WHITE);
@@ -189,11 +183,12 @@ enum Navigation {
 fn draw(ctx: &Context, step: usize) -> Option<Navigation> {
     let mut nav = None;
     CentralPanel::default()
-        .frame(Frame::NONE.fill(WHITE))
+        .frame(Frame::NONE.fill(crate::theme::CANVAS))
         .show(ctx, |ui| {
             let center = ui.max_rect().center();
             let at = |x: f32, y: f32| center + vec2(x, y);
             let p = ui.painter().clone();
+            p.rect_filled(ui.max_rect().shrink(18.), 28, WHITE);
             let page = &PAGES[step];
             let left = -476.;
             let brand = at(left + 18., -310.);
@@ -230,7 +225,7 @@ fn draw(ctx: &Context, step: usize) -> Option<Navigation> {
                 TEAL,
                 true,
             );
-            label(&p, at(left, -97.), page.title, 34., INK, true);
+            p.text(at(left, -97.), Align2::LEFT_CENTER, page.title, FontId::new(34., FontFamily::Name("Display".into())), INK);
             for (i, line) in page.lines.iter().enumerate() {
                 label(&p, at(left, -23. + 35. * i as f32), line, 17., MUTED, false);
             }
