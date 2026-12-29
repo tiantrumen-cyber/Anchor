@@ -156,7 +156,7 @@ impl ChatAdvisor {
         }
         let claude = c.protocol == "messages";
         let mut body = if claude {
-            json!({"model":c.model,"system":system,"max_tokens":if probe{64}else{2048},"messages":[{"role":"user","content":user}]})
+            json!({"model":c.model,"system":system,"max_tokens":if probe{64}else{4096},"messages":[{"role":"user","content":user}]})
         } else {
             json!({"model":c.model,"messages":[{"role":"system","content":system},{"role":"user","content":user}]})
         };
@@ -693,6 +693,13 @@ mod protocol_tests {
                 }
             };
             assert_eq!(payload["model"], "mock");
+            if !scan {
+                let sent = payload.to_string();
+                for fact in ["已有补丁A17", "优先实机复测", "周五前汇报", "虚构目标"]
+                {
+                    assert!(sent.contains(fact), "missing planning input {fact}");
+                }
+            }
             let draft=json!({"title":"核对数据","why":"问过进展","project":"性能","next":"读取日志","steps":["汇总数据","核对版本"],"later":["并发"]}).to_string();
             let draft = if scan {
                 json!({"candidates":[{"task":77,"step":1,"action":"","outcome":"变更对照表","basis":"以现有规范为准，列出差异后停止"}]}).to_string()
@@ -766,8 +773,17 @@ mod protocol_tests {
     #[test]
     fn both_protocols_to_draft() {
         for anthropic in [true, false] {
-            let task =
-                integrations::decompose(&mock(anthropic), &Board::default(), "虚构目标").unwrap();
+            let task = integrations::plan_with_context(
+                &mock(anthropic),
+                &Board {
+                    memory: "周五前汇报".into(),
+                    ..Default::default()
+                },
+                "虚构目标",
+                "优先实机复测",
+                "已有补丁A17",
+            )
+            .unwrap();
             assert_eq!(task.steps.len(), 2);
             assert_eq!(task.id, 0);
             assert_eq!(task.later[0], "并发");

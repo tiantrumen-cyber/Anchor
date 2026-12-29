@@ -35,7 +35,13 @@ function Save-ClientImage([IntPtr]$Handle, [string]$Name) {
         if(Test-Path "$work\capture-frame"){throw "No rendered frame for $Name"}
         Copy-Item -LiteralPath "$work\frame.png" -Destination "$work\$Name.png"
         $native=[Drawing.Bitmap]::FromFile("$work\$Name.png")
-        try {return [AnchorQA]::Prompt($native)}finally{$native.Dispose()}
+        try {
+            # Anchor's update() fits the 1240 x 848 logical canvas to the viewport.
+            # Replay PointerMoved / PointerButton take egui logical points, not pixels.
+            $script:factor=[Math]::Min($native.Width/1240.0,$native.Height/848.0)
+            $script:factor=[Math]::Max(0.65,[Math]::Min(1.4,$script:factor))
+            return [AnchorQA]::Prompt($native)
+        }finally{$native.Dispose()}
     }
     $r = New-Object Drawing.Rectangle
     if (![AnchorQA]::GetClientRect($Handle,[ref]$r)) { throw "No client area" }
@@ -61,8 +67,9 @@ function Wait-Frame([IntPtr]$hwnd) {
 function Invoke-ClientClick([IntPtr]$Handle, [int]$X, [int]$Y) {
     # Target only the process we created. Never touch the cursor or the keyboard.
     if ($Replay) {
-        $px=[int](($X-$script:bx)/$script:factor+326)
-        $py=[int](($Y-$script:by)/$script:factor+280)
+        if (!$script:factor) { throw 'Capture a replay frame before clicking' }
+        $px=[int]($X/$script:factor)
+        $py=[int]($Y/$script:factor)
         foreach ($phase in 'move','down','up') {
            $cmd="$px $py"
            if ($phase -ne 'move') {$cmd+=" $phase"}
@@ -122,24 +129,23 @@ function Invoke-SmokePass([int]$Pass) {
             }
         }
         if ($ExerciseFocus -and $Pass -eq 1 -and $Replay) {
-            $script:factor=1; $script:bx=326; $script:by=280
             # Three proposed handoffs sit above the work list. Inspect inline details and collapse.
-            Invoke-ClientClick $h 465 327
+            Invoke-ClientClick $h 465 263
             $null=Save-ClientImage $h 'offer'
-            Invoke-ClientClick $h 465 327
-            Invoke-ClientClick $h 1080 327
+            Invoke-ClientClick $h 465 263
+            Invoke-ClientClick $h 1015 263
             $null=Save-ClientImage $h 'pending'
             $data=Get-Content -LiteralPath "$work\board.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-            $run=$data.tasks[3].execution.run_id
-            if (!$run -or !$data.tasks[3].execution.pending_prompt) { throw "Missing pending handoff" }
-            Invoke-ClientClick $h 1080 327
+            $run=$data.tasks[0].execution.run_id
+            if (!$run -or !$data.tasks[0].execution.pending_prompt) { throw "Missing pending handoff" }
+            Invoke-ClientClick $h 1015 263
             $data=Get-Content -LiteralPath "$work\board.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($data.tasks[3].execution.run_id -ne $run -or $data.tasks[4].execution.run_id) { throw "Retry replaced the run or copied the next row" }
-            Invoke-ClientClick $h 280 576
+            if ($data.tasks[0].execution.run_id -ne $run -or $data.tasks[3].execution.run_id) { throw "Retry replaced the run or copied the next row" }
+            Invoke-ClientClick $h 280 538
             $null=Save-ClientImage $h 'sidebar'
-            Invoke-ClientClick $h 850 576
+            Invoke-ClientClick $h 850 610
             $null=Save-ClientImage $h 'checked'
-            Invoke-ClientClick $h 1061 513
+            Invoke-ClientClick $h 1000 480
             $null=Save-ClientImage $h 'work'
             foreach ($layout in 'work','home','settings') {
                 if ($layout -ne 'work') {
@@ -172,7 +178,7 @@ function Invoke-SmokePass([int]$Pass) {
     if (!$Replay -and !(Get-Content -LiteralPath "$work\settings.json" -Raw -Encoding UTF8 | ConvertFrom-Json).guide_done){throw 'Skip did not persist'}
     if (!$Replay -and ($board.tasks.Count -or $board.current -or $board.events.Count -or $board.projects.Count -or $board.memory)) { throw 'Not a blank workspace' }
     if ($Replay -and (!$board.tasks.Count -or !$board.current)) { throw 'Seed board not persisted' }
-    if ($ExerciseFocus -and !$board.tasks[0].steps[0].done) { throw 'First check was not persisted' }
+    if ($ExerciseFocus -and !$board.tasks[0].steps[1].done) { throw 'Step check was not persisted' }
     return $board
 }
 $previous = [AnchorQA]::SetThreadDpiAwarenessContext([IntPtr](-4))

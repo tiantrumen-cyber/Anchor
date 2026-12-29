@@ -12,14 +12,17 @@ mod model;
 mod opportunities;
 mod opportunity_scan;
 mod planner;
+mod preferences;
 mod providers;
 mod relay;
 mod remote;
 #[cfg(test)]
 mod remote_tests;
 mod remote_ui;
+mod review;
 mod services;
 mod storage;
+mod task_notes;
 mod theme;
 mod ui;
 mod work;
@@ -42,6 +45,7 @@ pub enum Action {
     Toggle(u64, usize),
     Move(u64, u64),
     Capture,
+    Prepare,
     Skip,
     Delete(u64),
     Guide,
@@ -72,6 +76,7 @@ struct Anchor {
     open_work: Option<u64>,
     work: work::Workspace,
     capture: desk::Capture,
+    playbooks: preferences::Editor,
     discussion: discussion::Discussion,
     guide: Option<usize>,
     tab: usize,
@@ -119,6 +124,11 @@ impl Anchor {
             }
         };
         normalize(&mut board);
+        if error.is_empty()
+            && let Err(e) = task_notes::sync(store.root(), &Board::default(), &board, false)
+        {
+            error = e;
+        }
         let mut config: Config = fs::read(store.root().join("settings.json"))
             .ok()
             .and_then(|x| serde_json::from_slice(&x).ok())
@@ -139,6 +149,7 @@ impl Anchor {
             open_work: None,
             work: Default::default(),
             capture: Default::default(),
+            playbooks: Default::default(),
             guide: (!config.guide_done && board == Board::default() && error.is_empty())
                 .then_some(0),
             discussion: Default::default(),
@@ -194,6 +205,39 @@ impl Anchor {
     }
     fn commit(&mut self, mut b: Board) -> bool {
         normalize(&mut b);
+        if matches!(self.panel, Some(Action::Import)) {
+            let stamp = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+            for (i, task) in b.tasks.iter_mut().enumerate() {
+                task.notebook_scope = format!("import-{stamp}-{i}");
+            }
+        }
+        if !matches!(self.panel, Some(Action::Import | Action::Clear)) {
+            for task in &mut b.tasks {
+                if let Some(old) = self.board.tasks.iter().find(|old| old.id == task.id) {
+                    let plan = |t: &Task| {
+                        t.steps
+                            .iter()
+                            .map(|s| (s.text.clone(), s.detail.clone(), s.delegate))
+                            .collect::<Vec<_>>()
+                    };
+                    if plan(old) != plan(task) {
+                        if !task
+                            .plan_history
+                            .iter()
+                            .any(|entry| entry.starts_with("初始方案\n"))
+                        {
+                            task.plan_history
+                                .insert(0, format!("初始方案\n{}", old.plan_snapshot()));
+                        }
+                        task.plan_history.push(format!(
+                            "调整方案 · {}\n{}",
+                            chrono::Local::now().format("%Y-%m-%d %H:%M"),
+                            task.plan_snapshot()
+                        ));
+                    }
+                }
+            }
+        }
         match self.store.save(&b) {
             Ok(()) => {
                 let mut c = self.config.clone();
@@ -212,6 +256,14 @@ impl Anchor {
                     }) {
                         c.timeline.advanced(t.id);
                     }
+                }
+                if let Err(e) = task_notes::sync(
+                    self.store.root(),
+                    &self.board,
+                    &b,
+                    matches!(self.panel, Some(Action::Import)),
+                ) {
+                    self.error = e;
                 }
                 self.board = b;
                 self.save_config(c);
@@ -275,6 +327,10 @@ impl Anchor {
             Action::Connect => {
                 self.act(Action::Settings);
                 self.tab = 1;
+                return;
+            }
+            Action::Prepare => {
+                self.prepare_capture();
                 return;
             }
             Action::Capture => {

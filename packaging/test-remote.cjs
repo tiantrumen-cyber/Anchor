@@ -40,9 +40,26 @@ const python = sync('python.exe',['-I','-B','-X','utf8','-c','import sys;print(s
 // An actual executable is needed for CreateProcess(['herdr','pane','list']).
 // The remote child's PATH contains only this folder, never the user's Herdr.
 const fake = path.join(bin,'herdr.cs');
-fs.writeFileSync(fake, 'class Fixture { static int Main(string[] a) { if (a.Length!=2 || a[0]!="pane" || a[1]!="list") return 99; System.Console.WriteLine(@"{""result"":{""panes"":[{""pane_id"":""w2:p2"",""terminal_title_stripped"":""Build Panel"",""agent"":""codex"",""agent_status"":""idle"",""workspace_id"":""w2""}]}}"); return 0; } }');
+fs.writeFileSync(fake, String.raw`using System;
+using System.IO;
+class Fixture {
+ static int Main(string[] a) {
+    var f=Path.Combine(Path.GetTempPath(),"marker.txt");
+    if(a.Length==4 && a[0]=="agent" && a[1]=="prompt" && a[2]=="w2:p2"){
+      var token=System.Text.RegularExpressions.Regex.Match(a[3],"[a-f0-9]{32}").Value;
+      if(token.Length!=32 || !a[3].Contains("test-subject") || File.Exists(f)) return 98;
+      File.WriteAllText(f,token);
+      return 0;
+    }
+    if(a.Length>=3 && a[0]=="pane" && a[1]=="read" && a[2]=="w2:p2"){
+      if (!File.Exists(f+".retry")) { File.WriteAllText(f+".retry","1"); return 92; }
+      var token=File.ReadAllText(f);
+      Console.WriteLine("private\nANCHOR_BEGIN_"+token+"\npatch ready\nANCHOR_END_"+token+"\nprivate");
+      return 0;
+    }
+    if (a.Length!=2 || a[0]!="pane" || a[1]!="list") return 99; System.Console.WriteLine(@"{""result"":{""panes"":[{""pane_id"":""w2:p2"",""terminal_id"":""term1"",""terminal_title_stripped"":""Build Panel"",""agent"":""codex"",""agent_status"":""idle"",""workspace_id"":""w2""}]}}"); return 0; } }`);
 sync(path.join(process.env.SystemRoot,'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
-  ['/nologo','/noconfig','/out:'+path.join(bin,'herdr.exe'),fake]);
+  ['/nologo','/noconfig','/r:System.dll','/out:'+path.join(bin,'herdr.exe'),fake]);
 const remoteEnv = {
   HOME:home, USERPROFILE:home, HERDR_PANE_ID:'w2:p2', CODEX_THREAD_ID:'fixture-thread', PATH:bin, TEMP:run, TMP:run,
   SystemRoot:process.env.SystemRoot, WINDIR:process.env.SystemRoot,

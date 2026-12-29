@@ -464,7 +464,7 @@ impl Anchor {
             }
             Action::Clear => {
                 ui.label(
-                    "清除当前工作台的任务和成果记录，保留工作偏好和目录设置。不会改动 Obsidian。",
+                    "清除当前工作台的任务、上下文文档（含笔记）和成果记录，保留工作偏好和目录设置。不会改动 Obsidian。",
                 );
                 if danger(ui, "确认清空任务和成果") {
                     if self.commit(Board {
@@ -477,7 +477,7 @@ impl Anchor {
                 }
             }
             Action::Import => {
-                ui.label("将用 Markdown 中的内容替换本地任务和成果，原始数据保留一个备份。");
+                ui.label("将用 Markdown 替换任务和成果。现有任务文档会归档到 tasks/archive，导入的任务不继承旧对话和笔记。");
                 if primary(ui, "确认从 Obsidian 导入") {
                     match storage::import(&self.board) {
                         Ok(b) => {
@@ -774,6 +774,9 @@ impl Anchor {
     fn preferences(&mut self, ui: &mut Ui) {
         if self.tab == 0 {
             section(ui, "你的工作习惯");
+            ui.collapsing("按任务类型管理偏好", |ui| {
+                self.playbooks.ui(ui, self.store.root())
+            });
             note(ui, "写下安排工作时希望考虑的优先级、工作节奏和限制。");
             multiline(
                 ui,

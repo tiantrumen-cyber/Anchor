@@ -1,14 +1,26 @@
 //! Home actions and application routing. Keep transient UI separate from user records.
 use super::*;
 use crate::dialogs::{primary, quiet, secondary};
-use crate::theme::{BLUE, INK, LINE, MUTED, PALE, RUST, TEAL, WHITE};
+use crate::theme::{BLUE, INK, LINE, MUTED, PALE, RUST, WHITE};
 use std::collections::HashMap;
 #[derive(Default)]
 pub(crate) struct Capture {
     raw: String,
-    pending: Option<mpsc::Receiver<Result<Task, String>>>,
+    category: String,
+    names: Vec<String>,
+    chosen: Option<(String, remote::Pane)>,
+    summary: String,
+    asking: Option<mpsc::Receiver<Result<String, String>>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    preparing: bool,
+    feedback: String,
+    note: String,
     draft: Option<Task>,
     error: String,
+    review: crate::review::Review,
+    paste: String,
+    dragging: Option<usize>,
+    summary_steps: Vec<Step>,
 }
 
 fn first_action(t: &Task) -> &str {
@@ -17,6 +29,34 @@ fn first_action(t: &Task) -> &str {
         .find(|s| !s.done)
         .map(|s| s.text.as_str())
         .unwrap_or(&t.next)
+}
+fn pasted_steps(input: &str) -> Vec<Step> {
+    input
+        .lines()
+        .filter_map(|line| {
+            let mut s = line.trim();
+            if let Some(rest) = s.strip_prefix(['-', '*', '•', '·']) {
+                s = rest.trim_start();
+            }
+            let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 {
+                let rest = &s[digits..];
+                if let Some(rest) = rest.strip_prefix(['.', '、', ')', '）', '．']) {
+                    s = rest.trim_start();
+                }
+            }
+            (!s.is_empty()).then(|| Step {
+                text: s.into(),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+fn move_step(steps: &mut Vec<Step>, from: usize, to: usize) {
+    if from < steps.len() && to < steps.len() && from != to {
+        let step = steps.remove(from);
+        steps.insert(to, step);
+    }
 }
 fn advice(b: &Board, offers: &[opportunities::Candidate]) -> String {
     let unfinished = || b.tasks.iter().filter(|t| !t.done);
@@ -133,6 +173,13 @@ impl Anchor {
                     let seq = t.execution.sequence();
                     if t.take_report(server, &u) {
                         self.remote.mismatch.remove(&t.id);
+                        let phase = u.id.split('.').nth(2).unwrap_or("");
+                        if matches!(phase, "progress" | "blocked" | "finished") {
+                            t.context.push((
+                                format!("执行进展 · {}", t.execution.status()),
+                                format!("{}\n下一步：{}", u.summary.trim(), u.next.trim()),
+                            ));
+                        }
                     } else if !t.execution.run().is_empty()
                         && t.execution.review().is_none()
                         && u.id.split('.').next() == Some(t.execution.run())
@@ -156,7 +203,12 @@ impl Anchor {
         // A progress event must never dismiss an editor, count as approval or publish a report.
         if b != self.board {
             match self.store.save(&b) {
-                Ok(()) => self.board = b,
+                Ok(()) => {
+                    if let Err(e) = task_notes::sync(self.store.root(), &self.board, &b, false) {
+                        self.error = e;
+                    }
+                    self.board = b;
+                }
                 Err(e) => self.error = e,
             }
         }
@@ -172,6 +224,14 @@ impl Anchor {
     }
     fn save_capture(&mut self, mut t: Task) {
         let mut b = self.board.clone();
+        if !t.steps.is_empty() {
+            t.next = t
+                .steps
+                .iter()
+                .find(|s| !s.done)
+                .map(|s| s.text.clone())
+                .unwrap_or_default();
+        }
         // Never reuse a deleted row's ID for delayed reports.
         let id = chrono::Utc::now().timestamp_micros() as u64;
         t.id = id.max(
@@ -183,45 +243,80 @@ impl Anchor {
                 .saturating_add(1),
         );
         t.today = true;
+        t.category = self.capture.category.clone();
+        if !self.capture.feedback.trim().is_empty() {
+            t.context
+                .push(("本次安排要求".into(), self.capture.feedback.clone()));
+        }
         if !self.capture.raw.is_empty() {
             t.context
                 .push((self.capture.raw.clone(), "已记录工作要求".into()));
         }
+        if let Some((alias, pane)) = &self.capture.chosen {
+            t.target = Some(link::Target {
+                server: alias.clone(),
+                pane: pane.id.clone(),
+                thread: String::new(),
+            });
+            if !self.capture.summary.is_empty() {
+                t.context.push((
+                    format!(
+                        "Codex 摘要 · {} · {} · {}",
+                        self.capture.category,
+                        alias,
+                        pane.name()
+                    ),
+                    self.capture.summary.clone(),
+                ));
+            }
+        }
+        if !t
+            .plan_history
+            .iter()
+            .any(|entry| entry.starts_with("初始方案\n"))
+        {
+            t.plan_history
+                .insert(0, format!("初始方案\n{}", t.plan_snapshot()));
+        }
         let id = t.id;
         b.tasks.push(t);
+        self.capture
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.capture.asking = None;
         if self.commit(b) {
             self.selected = Some(id);
             self.capture = Default::default();
             self.input.clear();
         }
     }
+    pub(crate) fn prepare_capture(&mut self) {
+        let raw = self.input.trim().to_string();
+        self.capture = Capture {
+            category: preferences::classify(&raw),
+            names: preferences::categories(self.store.root()),
+            draft: Some(Task {
+                title: raw.clone(),
+                status: "待推进".into(),
+                ..Default::default()
+            }),
+            raw,
+            preparing: true,
+            ..Default::default()
+        };
+    }
     pub(crate) fn begin_capture(&mut self) {
-        let raw = self.input.trim().to_owned();
-        if raw.is_empty() {
+        if self.input.trim().is_empty() {
             self.notice = "写下一件想推进的工作".into();
             return;
         }
-        self.capture = Capture {
-            raw: raw.clone(),
-            ..Default::default()
-        };
-        if self.config.endpoint.is_empty() {
-            self.keep_raw();
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.capture.pending = Some(rx);
-        let config = self.config.clone();
-        let b = Board {
-            memory: self.board.memory.clone(),
-            ..Default::default()
-        };
-        std::thread::spawn(move || {
-            let result = integrations::decompose(&ChatAdvisor::new(&config, ""), &b, &raw);
-            let _ = tx.send(result);
-        });
+        self.prepare_capture();
+        self.keep_raw();
     }
     fn keep_raw(&mut self) {
+        self.capture.summary.clear();
+        self.capture.chosen = None;
+        self.capture.feedback.clear();
         let raw = &self.capture.raw;
         self.save_capture(Task {
             title: raw.chars().take(64).collect(),
@@ -234,15 +329,291 @@ impl Anchor {
             ..Default::default()
         });
     }
+    fn manual_capture_page(&mut self, ctx: &Context) {
+        if let Some(rx) = &self.capture.asking {
+            ctx.request_repaint_after(Duration::from_millis(150));
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.capture.asking = None;
+                    match result {
+                        Ok(text) => self.capture.summary = text,
+                        Err(e) => self.capture.error = e,
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.capture.asking = None;
+                    self.capture.error = "询问中断，请重试。".into();
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let mut save = false;
+        let mut back = false;
+        let mut ask = false;
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(WHITE))
+            .show(ctx, |ui| {
+                let outer = ui.available_rect_before_wrap().shrink2(vec2(24., 24.));
+                let bounds = Rect::from_center_size(
+                    outer.center(),
+                    vec2(outer.width().min(900.), outer.height()),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(bounds), |ui| {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = vec2(8., 10.);
+                        ui.heading(RichText::new("新建工作").color(INK));
+                        ui.label("先确定目标和步骤；需要时可以询问 Codex 或请求 AI 审查。");
+                        let c = &mut self.capture;
+                        let t = c.draft.get_or_insert_with(|| Task {
+                            status: "待推进".into(),
+                            ..Default::default()
+                        });
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut t.title)
+                                    .hint_text("工作目标")
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            c.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                            c.asking = None;
+                            c.summary.clear();
+                            c.error.clear();
+                            c.raw = t.title.clone();
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("任务类型");
+                            ComboBox::from_id_salt("manual_category")
+                                .selected_text(&c.category)
+                                .show_ui(ui, |ui| {
+                                    for name in &c.names {
+                                        ui.selectable_value(&mut c.category, name.clone(), name);
+                                    }
+                                });
+                        });
+                        t.category = c.category.clone();
+                        ui.label("步骤（可粘贴多行）");
+                        ui.add(
+                            TextEdit::multiline(&mut c.paste)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("每行一个步骤，支持数字序号和列表标记"),
+                        );
+                        if secondary(ui, "添加粘贴的步骤") {
+                            t.steps.extend(pasted_steps(&c.paste));
+                            c.paste.clear();
+                        }
+                        let mut remove = None;
+                        let mut move_row = None;
+                        let mut focus = None;
+                        for (i, step) in t.steps.iter_mut().enumerate() {
+                            ui.push_id(i, |ui| {
+                                let row = ui.horizontal(|ui| {
+                                    let handle = ui.add(Label::new("☰").sense(Sense::drag()));
+                                    if handle.drag_started() {
+                                        c.dragging = Some(i);
+                                    }
+                                    ui.add(
+                                        TextEdit::singleline(&mut step.text).desired_width(260.),
+                                    );
+                                    if ui.button("上移").clicked() && i > 0 {
+                                        move_row = Some((i, i - 1));
+                                    }
+                                    if ui.button("下移").clicked() {
+                                        move_row = Some((i, i + 1));
+                                    }
+                                    if ui.button("细化").clicked() {
+                                        focus = Some(i);
+                                    }
+                                    if ui.button("删除").clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
+                                if ui.input(|input| input.pointer.any_released())
+                                    && ui.rect_contains_pointer(row.response.rect)
+                                {
+                                    if let Some(from) = c.dragging {
+                                        move_row = Some((from, i));
+                                    }
+                                }
+                                ui.add(
+                                    TextEdit::singleline(&mut step.detail)
+                                        .hint_text("说明（可选）")
+                                        .desired_width(f32::INFINITY),
+                                );
+                            });
+                        }
+                        if ui.input(|input| input.pointer.any_released()) {
+                            c.dragging = None;
+                        }
+                        if let Some(i) = remove {
+                            t.steps.remove(i);
+                        }
+                        if let Some((from, to)) = move_row {
+                            move_step(&mut t.steps, from, to);
+                        }
+                        if secondary(ui, "添加空步骤") {
+                            t.steps.push(Step::default());
+                        }
+                        ui.separator();
+                        ui.label("补充要求");
+                        ui.add(
+                            TextEdit::multiline(&mut c.feedback)
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if !c.feedback.trim().is_empty() && ui.button("记入类型偏好").clicked()
+                        {
+                            c.note =
+                                preferences::remember(self.store.root(), &c.category, &c.feedback)
+                                    .unwrap_or_else(|e| e);
+                        }
+                        ui.label(&c.note);
+                        ui.collapsing("可选：询问 Codex", |ui| {
+                            let before = c
+                                .chosen
+                                .as_ref()
+                                .map(|(a, p)| (a.clone(), p.id.clone(), p.terminal_id.clone()));
+                            self.remote
+                                .planning_panes(ui, &self.config.servers, &mut c.chosen);
+                            let after = c
+                                .chosen
+                                .as_ref()
+                                .map(|(a, p)| (a.clone(), p.id.clone(), p.terminal_id.clone()));
+                            if before != after {
+                                c.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                                c.asking = None;
+                                c.summary.clear();
+                            }
+                            if c.chosen.is_some()
+                                && c.asking.is_none()
+                                && ui.button("询问当前进展").clicked()
+                            {
+                                ask = true;
+                            }
+                            if c.asking.is_some() && ui.button("取消等待").clicked() {
+                                c.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                                c.asking = None;
+                            }
+                            if !c.summary.is_empty() {
+                                if c.summary_steps != t.steps {
+                                    ui.colored_label(
+                                        RUST,
+                                        "该摘要来自此前计划，步骤已变化，请重新核对。",
+                                    );
+                                }
+                                ui.label("Codex 摘要（请核对）");
+                                ui.label(&c.summary);
+                            }
+                        });
+                        if !c.error.is_empty() {
+                            ui.colored_label(RUST, &c.error);
+                        }
+                        let mut review_task = t.clone();
+                        if !c.summary.is_empty() {
+                            review_task
+                                .context
+                                .push(("Codex 摘要".into(), c.summary.clone()));
+                        }
+                        if !c.feedback.trim().is_empty() {
+                            review_task
+                                .context
+                                .push(("本次安排要求".into(), c.feedback.clone()));
+                        }
+                        if !c.paste.trim().is_empty() {
+                            ui.colored_label(RUST, "请先添加上方粘贴的步骤，再审查或保存。");
+                        }
+                        let focus = if c.paste.trim().is_empty() {
+                            focus
+                        } else {
+                            None
+                        };
+                        let reviewed = ui
+                            .add_enabled_ui(c.paste.trim().is_empty(), |ui| {
+                                c.review.ui(
+                                    ui,
+                                    &review_task,
+                                    &self.config,
+                                    self.store.root(),
+                                    &self.board.memory,
+                                    focus,
+                                )
+                            })
+                            .inner;
+                        if let Some(mut updated) = reviewed {
+                            updated
+                                .context
+                                .retain(|(kind, _)| kind != "Codex 摘要" && kind != "本次安排要求");
+                            *t = updated;
+                        }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled_ui(
+                                    c.paste.trim().is_empty()
+                                        && !t.title.trim().is_empty()
+                                        && t.steps.iter().all(|s| !s.text.trim().is_empty()),
+                                    |ui| primary(ui, "保存工作"),
+                                )
+                                .inner
+                            {
+                                save = true;
+                            }
+                            if secondary(ui, "返回首页") {
+                                back = true;
+                            }
+                        });
+                    })
+                });
+            });
+        if ask {
+            if let Some((alias, pane)) = self.capture.chosen.clone() {
+                self.capture.summary.clear();
+                self.capture.error.clear();
+                self.capture.cancel = Default::default();
+                let cancel = self.capture.cancel.clone();
+                let task = self.capture.draft.clone().unwrap_or_default();
+                self.capture.summary_steps = task.steps.clone();
+                let raw = serde_json::json!({"目标":task.title,"用户步骤":task.steps}).to_string();
+                let (tx, rx) = mpsc::channel();
+                self.capture.asking = Some(rx);
+                std::thread::spawn(move || {
+                    let _ = tx.send(remote::ask(&alias, &pane, &raw, &cancel));
+                });
+            }
+        }
+        if save {
+            if let Some(mut t) = self.capture.draft.clone() {
+                t.next = t
+                    .steps
+                    .iter()
+                    .find(|s| !s.done)
+                    .map(|s| s.text.clone())
+                    .unwrap_or_default();
+                self.save_capture(t);
+            }
+        } else if back {
+            self.capture
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.capture = Default::default();
+        }
+    }
     #[cfg(feature = "qa")]
     pub(crate) fn sample_capture(&mut self, failure: bool) {
+        let mut draft = self.board.tasks.first().cloned().unwrap_or_else(|| Task {
+            title: "整理首轮响应时间测试结果".into(),
+            ..Default::default()
+        });
+        draft.id = 0;
+        draft.execution = Default::default();
         self.capture = Capture {
             raw: "整理首轮响应时间测试结果，例会前给出一页摘要。".into(),
-            draft: if failure {
-                None
-            } else {
-                self.board.tasks.first().cloned()
-            },
+            category: "测试验证".into(),
+            names: preferences::categories(self.store.root()),
+            preparing: true,
+            draft: Some(draft),
             error: if failure {
                 "连接超时，请检查网络或模型服务后重试。".into()
             } else {
@@ -251,113 +622,44 @@ impl Anchor {
             ..Default::default()
         };
     }
-    fn capture_page(&mut self, ctx: &Context) {
-        if let Some(rx) = &self.capture.pending {
-            ctx.request_repaint_after(Duration::from_millis(100));
-            let result = match rx.try_recv() {
-                Ok(x) => Some(x),
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err("请求中断".into())),
-                _ => None,
-            };
-            if let Some(r) = result {
-                self.capture.pending = None;
-                match r {
-                    Ok(t) => self.capture.draft = Some(t),
-                    Err(e) => self.capture.error = e,
-                }
-            }
-        }
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(WHITE))
-            .show(ctx, |ui| {
-                let outer = ui.available_rect_before_wrap().shrink2(vec2(24., 32.));
-                let bounds = Rect::from_center_size(
-                    outer.center(),
-                    vec2(outer.width().min(880.), outer.height()),
-                );
-                ui.scope_builder(UiBuilder::new().max_rect(bounds), |ui| {
-                    ScrollArea::vertical().show(ui, |ui| {
-                        ui.set_width(ui.available_width() - 12.);
-                        let title = |text: &str, size: f32| {
-                            RichText::new(text)
-                                .font(FontId::new(size, FontFamily::Name("Bold".into())))
-                                .color(INK)
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(title("先推进一个阶段", 28.));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if quiet(ui, "返回修改") {
-                                    self.capture = Default::default();
-                                }
-                            });
-                        });
-                        if self.capture.raw.is_empty() {
-                            return;
+    pub(crate) fn desktop(&mut self, ctx: &Context) {
+        let reminders: Vec<_> = self
+            .board
+            .tasks
+            .iter()
+            .filter(|t| !t.done)
+            .filter_map(|t| {
+                let label = match t.execution.status() {
+                    "已阻塞" => "执行受阻，需要处理",
+                    "待我确认" => "已交付，等待验收",
+                    "状态未知" => "超过 24 小时没有进展",
+                    _ => return None,
+                };
+                Some((t.id, t.title.clone(), label))
+            })
+            .collect();
+        let mut open_reminder = None;
+        if self.panel.is_none()
+            && self.open_work.is_none()
+            && !self.capture.preparing
+            && self.capture.raw.is_empty()
+            && !reminders.is_empty()
+        {
+            TopBottomPanel::top("execution_reminders").show(ctx, |ui| {
+                ScrollArea::vertical().max_height(68.).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (id, title, label) in &reminders {
+                            if ui.button(format!("{title} · {label}")).clicked() {
+                                open_reminder = Some(*id);
+                            }
                         }
-                        ui.add_space(14.);
-                        Frame::NONE
-                            .fill(PALE)
-                            .inner_margin(18)
-                            .corner_radius(10)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(RichText::new("工作要求").size(14.).color(MUTED));
-                                ui.label(&self.capture.raw);
-                            });
-                        ui.add_space(18.);
-                        if let Some(t) = self.capture.draft.clone() {
-                            ui.label(title(&t.title, 22.));
-                            if !t.why.is_empty() {
-                                ui.label(RichText::new(&t.why).color(MUTED));
-                            }
-                            ui.add_space(8.);
-                            for (i, s) in t.steps.iter().enumerate() {
-                                ui.separator();
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("{:02}", i + 1))
-                                            .color(MUTED)
-                                            .size(14.),
-                                    );
-                                    ui.label(title(&s.text, 16.));
-                                    if opportunities::local(&t, Some(i)).is_some() {
-                                        ui.label(RichText::new("可交给 AI").color(TEAL).size(14.));
-                                    }
-                                });
-                            }
-                            if !t.report_at.is_empty() {
-                                ui.add_space(12.);
-                                ui.label(title("汇报节点", 16.).color(TEAL));
-                                ui.label(&t.report_at);
-                            }
-                        } else if self.capture.pending.is_some() {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.colored_label(BLUE, "正在梳理步骤、可交给 AI 的部分和汇报节点…");
-                            });
-                        } else {
-                            ui.label(title("暂时无法拆解", 18.).color(RUST));
-                            ui.colored_label(RUST, &self.capture.error);
-                        }
-                        ui.add_space(22.);
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(t) = self.capture.draft.clone() {
-                                if primary(ui, "采用并加入工作台") {
-                                    self.save_capture(t);
-                                    return;
-                                }
-                            } else if self.capture.pending.is_none() && secondary(ui, "重试") {
-                                self.begin_capture();
-                            }
-                            if quiet(ui, "只记录原话") {
-                                self.keep_raw();
-                            }
-                        });
                     });
                 });
             });
-    }
-    pub(crate) fn desktop(&mut self, ctx: &Context) {
+        }
+        if let Some(id) = open_reminder {
+            self.act(Action::Expand(id));
+        }
         if !self.error.is_empty()
             || (self.panel.is_none()
                 && (!self.notice.is_empty()
@@ -399,8 +701,8 @@ impl Anchor {
         }
         if let Some(id) = self.open_work {
             self.work_ui(ctx, id);
-        } else if !self.capture.raw.is_empty() {
-            self.capture_page(ctx);
+        } else if self.capture.preparing || !self.capture.raw.is_empty() {
+            self.manual_capture_page(ctx);
         } else {
             self.opportunities.update(&self.board);
             let offers = self.opportunities.list(&self.board);
@@ -429,9 +731,7 @@ impl Anchor {
                 tip = format!("「{}」还有领导追问待回应。{}", t.title, tip);
             }
             if !self.config.endpoint.is_empty() && self.board.tasks.is_empty() {
-                tip =
-                    "写下或粘贴工作要求。添加时会将原话和工作偏好发给已配置的模型，确认后再保存。"
-                        .into();
+                tip = "写下目标，自己安排步骤；需要时再请 AI 审查。".into();
             }
             if let Some(a) = ui::home(
                 ctx,
@@ -476,7 +776,7 @@ impl Anchor {
                     }
                     ui.colored_label(
                         MUTED,
-                        "将同时删除本地对话、步骤和执行关联。已确认的汇报记录和外部文件会保留。",
+                        "将同时删除本地对话、上下文文档（含手写笔记）、步骤和执行关联。已确认的汇报记录和外部文件会保留。",
                     );
                     ui.add_space(6.);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -498,36 +798,62 @@ impl Anchor {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "MiMo live test for home capture with synthetic work"]
-    fn live_home_capture() {
-        let dir = std::path::PathBuf::from(std::env::var_os("ANCHOR_DATA_DIR").unwrap());
+    fn manual_paste_and_sort_preserve_steps() {
+        let mut steps = pasted_steps("1. 收集资料\n- 核对结果\n3、输出报告\n• 人工验收\n\n");
         assert_eq!(
-            dir.parent().unwrap().canonicalize().unwrap(),
+            steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            ["收集资料", "核对结果", "输出报告", "人工验收"]
+        );
+        move_step(&mut steps, 3, 1);
+        assert_eq!(
+            steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            ["收集资料", "人工验收", "核对结果", "输出报告"]
+        );
+        move_step(&mut steps, 99, 0);
+        assert_eq!(steps.len(), 4);
+    }
+    #[test]
+    #[ignore = "requires a fresh ANCHOR_DATA_DIR directly under target"]
+    fn manual_plan_survives_restart_with_original_and_changed_details() {
+        let root = std::path::PathBuf::from(std::env::var_os("ANCHOR_DATA_DIR").unwrap());
+        assert!(!root.exists());
+        assert_eq!(
+            root.parent().unwrap().canonicalize().unwrap(),
             std::path::Path::new("target").canonicalize().unwrap()
         );
-        assert!(!dir.exists());
         let mut app = Anchor::new();
-        assert_eq!(app.board, Board::default());
-        providers::select(&mut app.config, 1);
-        assert_eq!(
-            app.config.endpoint,
-            "https://token-plan-cn.xiaomimimo.com/v1/chat/completions"
+        app.input = "手工目标".into();
+        app.prepare_capture();
+        let mut task = app.capture.draft.clone().unwrap();
+        task.steps = pasted_steps("1. 核对\n2. 交付");
+        task.steps[0].detail = "原始说明".into();
+        app.save_capture(task);
+        let id = app.selected.unwrap();
+        assert_eq!(app.board.tasks[0].next, "核对");
+        let mut board = app.board.clone();
+        board.tasks[0].steps[0].detail = "修改后的说明".into();
+        assert!(app.commit(board));
+        drop(app);
+        let restored = Anchor::new();
+        let task = restored
+            .board
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .unwrap();
+        assert_eq!(task.steps.len(), 2);
+        assert!(
+            task.plan_history
+                .iter()
+                .any(|s| s.contains("初始方案") && s.contains("原始说明"))
         );
-        app.input = "虚构练习：下周三之前整理一页会议纪要，列出待确认事项，先准备一版草稿。".into();
-        app.act(Action::Capture);
-        let ctx = Context::default();
-        setup(&ctx);
-        let start = Instant::now();
-        while app.capture.pending.is_some() && start.elapsed() < Duration::from_secs(130) {
-            let _ = ctx.run(RawInput::default(), |ctx| app.desktop(ctx));
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        assert!(app.capture.error.is_empty(), "{}", app.capture.error);
-        let draft = app.capture.draft.clone().expect("no draft");
-        assert!(!draft.steps.is_empty() && !draft.report_at.is_empty());
-        assert!(app.board.tasks.is_empty());
-        app.save_capture(draft);
-        assert_eq!(Anchor::new().board.tasks.len(), 1);
+        assert!(
+            task.plan_history
+                .iter()
+                .any(|s| s.contains("调整方案") && s.contains("修改后的说明"))
+        );
+        let note = std::fs::read_to_string(root.join("tasks").join(format!("{id}.md"))).unwrap();
+        assert!(note.contains("原始说明") && note.contains("修改后的说明"));
     }
     #[test]
     #[ignore = "requires isolated data and Python"]

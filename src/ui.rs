@@ -547,7 +547,7 @@ fn capture(
     line(&p, plus, &[(-8., 0.), (8., 0.)], TEAL);
     line(&p, plus, &[(0., -8.), (0., 8.)], TEAL);
     let res = ui.put(
-        rect(x + 54., shift + 257., end - x - 180., 34.),
+        rect(x + 54., shift + 257., end - x - 305., 34.),
         TextEdit::singleline(input)
             .id(id)
             .frame(false)
@@ -555,6 +555,15 @@ fn capture(
             .desired_width(f32::INFINITY)
             .hint_text(RichText::new("例如，周五前整理测试结果，给出初步结论").color(MUTED)),
     );
+    if button(
+        ui,
+        rect(end - 234., shift + 252., 116., 44.),
+        "快速记录",
+        TINT,
+        TEAL,
+    ) {
+        *out = Some(Action::Capture);
+    }
     let submit = button(
         ui,
         rect(end - 110., shift + 252., 100., 44.),
@@ -563,9 +572,7 @@ fn capture(
         WHITE,
     );
     if submit || (res.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
-        if !input.trim().is_empty() {
-            *out = Some(Action::Capture);
-        }
+        *out = Some(Action::Prepare);
         res.request_focus();
     }
 }
@@ -1031,11 +1038,9 @@ pub fn home(
                                 .color(INK),
                         );
                         ui.label(
-                            RichText::new(
-                                "连接模型后，添加时会先预览步骤和汇报节点。也可以先在本地记录。",
-                            )
-                            .size(15.)
-                            .color(MUTED),
+                            RichText::new("先写目标和步骤；需要时再主动请求 AI 审查。")
+                                .size(15.)
+                                .color(MUTED),
                         );
                         ui.add_space(10.);
                         if ui
@@ -1186,7 +1191,7 @@ mod tests {
         // Neither border nor hover target may bleed into the 8-point gutter.
         assert_eq!(d.click(1115., 357.), None);
         assert_eq!(d.click(975., 52.), None);
-        assert_eq!(d.click(1098., 274.), None);
+        assert_eq!(d.click(1098., 274.), Some(Action::Prepare));
         d.click(280., 274.);
         d.frame(vec![Event::Text("new work".into())]);
         assert_eq!(
@@ -1197,9 +1202,10 @@ mod tests {
                 repeat: false,
                 modifiers: Modifiers::NONE
             }]),
-            Some(Action::Capture)
+            Some(Action::Prepare)
         );
-        assert_eq!(d.click(1098., 274.), Some(Action::Capture));
+        assert_eq!(d.click(1098., 274.), Some(Action::Prepare));
+        assert_eq!(d.click(990., 274.), Some(Action::Capture));
     }
     #[test]
     fn preview_and_order() {

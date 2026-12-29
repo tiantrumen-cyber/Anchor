@@ -31,7 +31,7 @@ fn lock(root: &Path) -> io::Result<File> {
 }
 
 /// Flush before publication so a crash can never leave a partial snapshot at the destination.
-fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = File::create_new(&temp)?;
     let result = (|| {

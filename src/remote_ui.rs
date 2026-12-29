@@ -67,6 +67,73 @@ fn response(channel: &mut Option<Channel>) -> Option<Result<Reply, String>> {
     Some(reply)
 }
 impl Connections {
+    pub fn planning_panes(
+        &mut self,
+        ui: &mut Ui,
+        servers: &[String],
+        selected: &mut Option<(String, Pane)>,
+    ) {
+        if servers.is_empty() {
+            ui.label("请先在设置的远程连接中添加服务器，也可以直接规划。");
+        }
+        for alias in servers {
+            let first = !self.hosts.contains_key(alias);
+            let h = self.hosts.entry(alias.clone()).or_default();
+            ui.push_id(alias, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(alias);
+                    if h.command.is_some() {
+                        ui.spinner();
+                    } else if first
+                        || (h.message.is_empty() && h.panes.is_empty())
+                        || quiet(ui, "刷新面板")
+                    {
+                        h.command = Some(spawn(ui.ctx(), alias, Job::List));
+                    }
+                });
+                if h.panes.is_empty() {
+                    ui.label(&h.message);
+                }
+                if let Some((server, previous)) = selected.as_ref()
+                    && server == alias
+                    && h.command.is_none()
+                    && !h.panes.iter().any(|p| {
+                        p.id == previous.id
+                            && p.terminal_id == previous.terminal_id
+                            && p.agent.eq_ignore_ascii_case("codex")
+                            && matches!(p.status.as_str(), "idle" | "done")
+                    })
+                {
+                    ui.colored_label(RUST, "所选面板已变化或正在忙，请刷新后重新选择。");
+                }
+                for p in h
+                    .panes
+                    .iter()
+                    .filter(|p| p.agent.eq_ignore_ascii_case("codex"))
+                {
+                    let ready =
+                        !p.terminal_id.is_empty() && matches!(p.status.as_str(), "idle" | "done");
+                    let mut name = p.name().to_owned();
+                    if h.panes.iter().filter(|x| x.name() == p.name()).count() > 1 {
+                        name.push_str(&format!(" ({})", p.id));
+                    }
+                    if !ready {
+                        name.push_str(" · 暂不可询问");
+                    }
+                    let active = selected.as_ref().is_some_and(|(s, v)| {
+                        s == alias && v.id == p.id && v.terminal_id == p.terminal_id
+                    });
+                    if ui
+                        .add_enabled(ready, eframe::egui::SelectableLabel::new(active, name))
+                        .clicked()
+                    {
+                        *selected = Some((alias.clone(), p.clone()));
+                    }
+                }
+            });
+        }
+    }
+
     pub fn refresh(&mut self) {
         for host in self.hosts.values_mut() {
             host.checked = None;

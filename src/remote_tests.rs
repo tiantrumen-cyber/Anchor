@@ -72,6 +72,18 @@ fn loopback() {
     );
 
     assert_eq!(p.name(), "Build Panel");
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut stale = p.clone();
+    stale.terminal_id = "previous".into();
+    assert!(
+        remote::ask(HOST, &stale, "test-subject", &cancel)
+            .unwrap_err()
+            .contains("另一个终端")
+    );
+    assert_eq!(
+        remote::ask(HOST, p, "test-subject", &cancel).unwrap(),
+        "patch ready"
+    );
 
     let home = dir.join("remote-home");
     let skill = home.join(".codex/skills/anchor-report");

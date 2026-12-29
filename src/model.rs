@@ -13,6 +13,14 @@ pub struct Board {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Task {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notebook_scope: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_history: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub memory: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<crate::link::Target>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -40,6 +48,23 @@ pub struct Step {
     pub text: String,
     pub detail: String,
     pub done: bool,
+}
+impl Task {
+    pub(crate) fn plan_snapshot(&self) -> String {
+        let steps = self
+            .steps
+            .iter()
+            .map(|s| {
+                if s.detail.trim().is_empty() {
+                    format!("- {}", s.text)
+                } else {
+                    format!("- {}\n  {}", s.text, s.detail.replace('\n', "\n  "))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("目标：{}\n{}", self.title, steps)
+    }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Event {
