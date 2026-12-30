@@ -18,8 +18,8 @@ pub(crate) struct Capture {
     draft: Option<Task>,
     error: String,
     review: crate::review::Review,
-    paste: String,
     dragging: Option<usize>,
+    focus_step: Option<usize>,
     summary_steps: Vec<Step>,
     confirm_leave: bool,
     close_window: bool,
@@ -29,11 +29,12 @@ impl Capture {
         self.preparing || !self.raw.is_empty()
     }
     pub(crate) fn has_unsaved(&self) -> bool {
-        self.draft
-            .as_ref()
-            .is_some_and(|t| !t.title.trim().is_empty() || !t.steps.is_empty())
-            || !self.paste.trim().is_empty()
-            || !self.feedback.trim().is_empty()
+        self.draft.as_ref().is_some_and(|t| {
+            !t.title.trim().is_empty()
+                || t.steps
+                    .iter()
+                    .any(|s| !s.text.trim().is_empty() || !s.detail.trim().is_empty())
+        }) || !self.feedback.trim().is_empty()
     }
     pub(crate) fn request_window_close(&mut self) {
         self.confirm_leave = true;
@@ -48,27 +49,35 @@ fn first_action(t: &Task) -> &str {
         .map(|s| s.text.as_str())
         .unwrap_or(&t.next)
 }
-fn pasted_steps(input: &str) -> Vec<Step> {
-    input
-        .lines()
-        .filter_map(|line| {
-            let mut s = line.trim();
-            if let Some(rest) = s.strip_prefix(['-', '*', '•', '·']) {
-                s = rest.trim_start();
-            }
-            let digits = s.bytes().take_while(u8::is_ascii_digit).count();
-            if digits > 0 {
-                let rest = &s[digits..];
-                if let Some(rest) = rest.strip_prefix(['.', '、', ')', '）', '．']) {
-                    s = rest.trim_start();
-                }
-            }
-            (!s.is_empty()).then(|| Step {
-                text: s.into(),
-                ..Default::default()
-            })
-        })
+fn actual_steps(steps: &[Step]) -> Vec<Step> {
+    steps
+        .iter()
+        .filter(|s| !s.text.trim().is_empty())
+        .cloned()
         .collect()
+}
+fn summary_is_stale(recorded: &[Step], current: &[Step]) -> bool {
+    recorded != actual_steps(current)
+}
+fn merge_review_steps(original: &[Step], reviewed: &[Step]) -> Vec<Step> {
+    let mut result = Vec::new();
+    let mut next = reviewed.iter().peekable();
+    for old in original {
+        if old.text.trim().is_empty() {
+            result.push(old.clone());
+            continue;
+        }
+        while next.peek().is_some_and(|step| *step != old) {
+            result.push(next.next().unwrap().clone());
+        }
+        if let Some(step) = next.next() {
+            result.push(step.clone());
+        } else {
+            result.push(old.clone());
+        }
+    }
+    result.extend(next.cloned());
+    result
 }
 fn move_step(steps: &mut Vec<Step>, from: usize, to: usize) {
     if from < steps.len() && to < steps.len() && from != to {
@@ -242,6 +251,8 @@ impl Anchor {
     }
     fn save_capture(&mut self, mut t: Task) {
         let mut b = self.board.clone();
+        t.steps
+            .retain(|s| !s.text.trim().is_empty() || !s.detail.trim().is_empty());
         if !t.steps.is_empty() {
             t.next = t
                 .steps
@@ -279,10 +290,9 @@ impl Anchor {
             if !self.capture.summary.is_empty() {
                 t.context.push((
                     format!(
-                        "Codex 摘要 · {} · {} · {}",
+                        "Codex 摘要 · {} · {}",
                         self.capture.category,
-                        alias,
-                        pane.name()
+                        pane.display_name(alias)
                     ),
                     self.capture.summary.clone(),
                 ));
@@ -316,6 +326,7 @@ impl Anchor {
             draft: Some(Task {
                 title: raw.clone(),
                 status: "待推进".into(),
+                steps: vec![Step::default(); 5],
                 ..Default::default()
             }),
             raw,
@@ -393,11 +404,12 @@ impl Anchor {
                         )
                         .show_inside(ui, |ui| {
                             let c = &self.capture;
-                            let ready = c.paste.trim().is_empty()
-                                && c.draft.as_ref().is_some_and(|t| {
-                                    !t.title.trim().is_empty()
-                                        && t.steps.iter().all(|s| !s.text.trim().is_empty())
-                                });
+                            let ready = c.draft.as_ref().is_some_and(|t| {
+                                !t.title.trim().is_empty()
+                                    && t.steps.iter().all(|s| {
+                                        !s.text.trim().is_empty() || s.detail.trim().is_empty()
+                                    })
+                            });
                             ui.horizontal(|ui| {
                                 if ui.add_enabled_ui(ready, |ui| primary(ui, "保存工作")).inner
                                 {
@@ -406,8 +418,15 @@ impl Anchor {
                                 if secondary(ui, "返回首页") {
                                     back = true;
                                 }
-                                if !c.paste.trim().is_empty() {
-                                    ui.colored_label(RUST, "请先添加粘贴的步骤");
+                                if c.draft.as_ref().is_some_and(|t| {
+                                    t.steps.iter().any(|s| {
+                                        s.text.trim().is_empty() && !s.detail.trim().is_empty()
+                                    })
+                                }) {
+                                    ui.colored_label(
+                                        RUST,
+                                        "有步骤保留了说明，请填写步骤名称或删除该行。",
+                                    );
                                 }
                             });
                         });
@@ -428,7 +447,7 @@ impl Anchor {
                             .add_sized(
                                 [ui.available_width(), 40.],
                                 TextEdit::singleline(&mut t.title)
-                                    .hint_text("工作目标")
+                                    .hint_text(RichText::new("工作目标").color(crate::theme::HINT))
                                     .margin(Margin::symmetric(14, 9)),
                             )
                             .changed()
@@ -450,18 +469,12 @@ impl Anchor {
                                 });
                         });
                         t.category = c.category.clone();
-                        ui.label("步骤（可粘贴多行）");
-                        ui.add(
-                            TextEdit::multiline(&mut c.paste)
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY)
-                                .margin(12)
-                                .hint_text("每行一个步骤，支持数字序号和列表标记"),
+                        ui.label("工作步骤（空行不会保存）");
+                        ui.label(
+                            RichText::new("拖动左侧手柄排序；也可在步骤中按 Alt + ↑ / ↓ 移动。")
+                                .size(14.)
+                                .color(MUTED),
                         );
-                        if secondary(ui, "添加粘贴的步骤") {
-                            t.steps.extend(pasted_steps(&c.paste));
-                            c.paste.clear();
-                        }
                         let mut remove = None;
                         let mut move_row = None;
                         let mut focus = None;
@@ -469,25 +482,55 @@ impl Anchor {
                         for (i, step) in t.steps.iter_mut().enumerate() {
                             ui.push_id(i, |ui| {
                                 let row = ui.horizontal(|ui| {
-                                    let handle = ui.add(Label::new("☰").sense(Sense::drag()));
+                                    let handle = ui
+                                        .add(Label::new("☰").sense(Sense::click_and_drag()))
+                                        .on_hover_cursor(CursorIcon::Grab)
+                                        .on_hover_text("拖动排序；也可聚焦步骤后按 Alt 加方向键");
+                                    handle.widget_info(|| {
+                                        WidgetInfo::labeled(
+                                            WidgetType::Button,
+                                            true,
+                                            format!("步骤 {} 排序：按 Alt 加上下方向键", i + 1),
+                                        )
+                                    });
                                     if handle.drag_started() {
                                         c.dragging = Some(i);
                                     }
-                                    ui.add_sized(
+                                    let input = ui.add_sized(
                                         [260., 40.],
                                         TextEdit::singleline(&mut step.text)
+                                            .hint_text(
+                                                RichText::new(format!("步骤 {}", i + 1))
+                                                    .color(crate::theme::HINT),
+                                            )
                                             .margin(Margin::symmetric(14, 9)),
                                     );
-                                    if ui.add_enabled_ui(i > 0, |ui| quiet(ui, "上移")).inner {
-                                        move_row = Some((i, i - 1));
+                                    if c.focus_step == Some(i) {
+                                        input.request_focus();
+                                        c.focus_step = None;
+                                    }
+                                    if input.has_focus() || handle.has_focus() {
+                                        if i > 0
+                                            && ui.input_mut(|keys| {
+                                                keys.consume_key(Modifiers::ALT, Key::ArrowUp)
+                                            })
+                                        {
+                                            move_row = Some((i, i - 1));
+                                        }
+                                        if i + 1 < step_count
+                                            && ui.input_mut(|keys| {
+                                                keys.consume_key(Modifiers::ALT, Key::ArrowDown)
+                                            })
+                                        {
+                                            move_row = Some((i, i + 1));
+                                        }
                                     }
                                     if ui
-                                        .add_enabled_ui(i + 1 < step_count, |ui| quiet(ui, "下移"))
+                                        .add_enabled_ui(!step.text.trim().is_empty(), |ui| {
+                                            quiet(ui, "细化")
+                                        })
                                         .inner
                                     {
-                                        move_row = Some((i, i + 1));
-                                    }
-                                    if quiet(ui, "细化") {
                                         focus = Some(i);
                                     }
                                     if quiet(ui, "删除") {
@@ -501,13 +544,28 @@ impl Anchor {
                                         move_row = Some((from, i));
                                     }
                                 }
-                                ui.add_sized(
-                                    [ui.available_width(), 40.],
-                                    TextEdit::singleline(&mut step.detail)
-                                        .hint_text("说明（可选）")
-                                        .margin(Margin::symmetric(14, 9)),
-                                );
+                                if !step.detail.trim().is_empty() {
+                                    ui.label(RichText::new(&step.detail).size(14.).color(MUTED));
+                                }
                             });
+                        }
+                        if c.dragging.is_some()
+                            && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
+                        {
+                            let clip = ui.clip_rect();
+                            if clip.contains(pos) {
+                                let dy = if pos.y < clip.top() + 32. {
+                                    9.
+                                } else if pos.y > clip.bottom() - 32. {
+                                    -9.
+                                } else {
+                                    0.
+                                };
+                                if dy != 0. {
+                                    ui.scroll_with_delta(vec2(0., dy));
+                                    ui.ctx().request_repaint();
+                                }
+                            }
                         }
                         if ui.input(|input| input.pointer.any_released()) {
                             c.dragging = None;
@@ -517,6 +575,8 @@ impl Anchor {
                         }
                         if let Some((from, to)) = move_row {
                             move_step(&mut t.steps, from, to);
+                            c.focus_step = Some(to);
+                            ui.ctx().request_repaint();
                         }
                         if secondary(ui, "添加空步骤") {
                             t.steps.push(Step::default());
@@ -569,7 +629,7 @@ impl Anchor {
                                 });
                             }
                             if !c.summary.is_empty() {
-                                if c.summary_steps != t.steps {
+                                if summary_is_stale(&c.summary_steps, &t.steps) {
                                     ui.colored_label(
                                         RUST,
                                         "该摘要来自此前计划，步骤已变化，请重新核对。",
@@ -583,6 +643,7 @@ impl Anchor {
                             ui.colored_label(RUST, &c.error);
                         }
                         let mut review_task = t.clone();
+                        review_task.steps = actual_steps(&t.steps);
                         if !c.summary.is_empty() {
                             review_task
                                 .context
@@ -593,27 +654,31 @@ impl Anchor {
                                 .context
                                 .push(("本次安排要求".into(), c.feedback.clone()));
                         }
-                        if !c.paste.trim().is_empty() {
-                            ui.colored_label(RUST, "请先添加上方粘贴的步骤，再审查或保存。");
-                        }
-                        let focus = if c.paste.trim().is_empty() {
-                            focus
-                        } else {
-                            None
-                        };
+                        let focus = focus.map(|i| {
+                            t.steps[..i]
+                                .iter()
+                                .filter(|s| !s.text.trim().is_empty())
+                                .count()
+                        });
                         let reviewed = ui
-                            .add_enabled_ui(c.paste.trim().is_empty(), |ui| {
-                                c.review.ui(
-                                    ui,
-                                    &review_task,
-                                    &self.config,
-                                    self.store.root(),
-                                    &self.board.memory,
-                                    focus,
-                                )
-                            })
+                            .add_enabled_ui(
+                                t.steps.iter().all(|s| {
+                                    !s.text.trim().is_empty() || s.detail.trim().is_empty()
+                                }),
+                                |ui| {
+                                    c.review.ui(
+                                        ui,
+                                        &review_task,
+                                        &self.config,
+                                        self.store.root(),
+                                        &self.board.memory,
+                                        focus,
+                                    )
+                                },
+                            )
                             .inner;
                         if let Some(mut updated) = reviewed {
+                            updated.steps = merge_review_steps(&t.steps, &updated.steps);
                             updated
                                 .context
                                 .retain(|(kind, _)| kind != "Codex 摘要" && kind != "本次安排要求");
@@ -629,8 +694,10 @@ impl Anchor {
                 self.capture.cancel = Default::default();
                 let cancel = self.capture.cancel.clone();
                 let task = self.capture.draft.clone().unwrap_or_default();
-                self.capture.summary_steps = task.steps.clone();
-                let raw = serde_json::json!({"目标":task.title,"用户步骤":task.steps}).to_string();
+                self.capture.summary_steps = actual_steps(&task.steps);
+                let raw =
+                    serde_json::json!({"目标":task.title,"用户步骤":actual_steps(&task.steps)})
+                        .to_string();
                 let (tx, rx) = mpsc::channel();
                 self.capture.asking = Some(rx);
                 std::thread::spawn(move || {
@@ -659,7 +726,7 @@ impl Anchor {
         if self.capture.confirm_leave {
             let response = Modal::new(Id::new("discard-capture")).show(ctx, |ui| {
                 ui.heading("放弃未保存的工作？");
-                ui.label("目标、步骤和未添加的粘贴内容尚未保存。");
+                ui.label("目标和步骤尚未保存。");
                 ui.horizontal(|ui| {
                     if secondary(ui, "继续编辑") {
                         self.capture.confirm_leave = false;
@@ -691,6 +758,9 @@ impl Anchor {
         });
         draft.id = 0;
         draft.execution = Default::default();
+        while draft.steps.len() < 5 {
+            draft.steps.push(Step::default());
+        }
         self.capture = Capture {
             raw: "整理首轮响应时间测试结果，例会前给出一页摘要。".into(),
             category: "测试验证".into(),
@@ -882,6 +952,127 @@ mod tests {
     use super::*;
     #[test]
     #[ignore = "requires isolated ANCHOR_DATA_DIR and CODEX_HOME"]
+    fn five_blank_rows_filter_and_keyboard_reorder_without_losing_details() {
+        let root = std::path::PathBuf::from(std::env::var_os("ANCHOR_DATA_DIR").unwrap());
+        assert!(!root.exists());
+        assert_eq!(
+            std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from),
+            Some(root.clone())
+        );
+        assert_eq!(
+            root.parent().unwrap().canonicalize().unwrap(),
+            std::path::Path::new("target").canonicalize().unwrap()
+        );
+        let mut app = Anchor::new();
+        app.prepare_capture();
+        assert_eq!(app.capture.draft.as_ref().unwrap().steps.len(), 5);
+        assert!(!app.capture.has_unsaved());
+        let task = app.capture.draft.as_mut().unwrap();
+        task.title = "计划".into();
+        task.steps[0] = Step {
+            text: "第一步".into(),
+            detail: "原有说明".into(),
+            ..Default::default()
+        };
+        task.steps[1].text = "第二步".into();
+        let ctx = Context::default();
+        setup(&ctx);
+        let frame = |app: &mut Anchor, events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.manual_capture_page(ctx),
+            )
+        };
+        let out = frame(&mut app, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                epaint::Shape::Text(t) if t.galley.text() == "第一步" => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    eframe::egui::Event::PointerMoved(pos),
+                    eframe::egui::Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        frame(
+            &mut app,
+            vec![eframe::egui::Event::Key {
+                key: Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::ALT,
+            }],
+        );
+        let task = app.capture.draft.as_ref().unwrap();
+        assert_eq!(task.steps[0].text, "第二步");
+        assert_eq!(task.steps[1].text, "第一步");
+        assert_eq!(task.steps[1].detail, "原有说明");
+        assert_eq!(actual_steps(&task.steps).len(), 2);
+        let out = frame(&mut app, vec![]);
+        let shape_pos = |needle: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    epaint::Shape::Text(t) if t.galley.text() == needle => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let from = shape_pos("☰");
+        let to = shape_pos("第一步");
+        frame(
+            &mut app,
+            vec![
+                eframe::egui::Event::PointerMoved(from),
+                eframe::egui::Event::PointerButton {
+                    pos: from,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        frame(&mut app, vec![eframe::egui::Event::PointerMoved(to)]);
+        frame(
+            &mut app,
+            vec![eframe::egui::Event::PointerButton {
+                pos: to,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let task = app.capture.draft.as_ref().unwrap();
+        assert_eq!(task.steps[0].text, "第一步");
+        assert_eq!(task.steps[0].detail, "原有说明");
+        let saved = task.clone();
+        app.save_capture(saved);
+        assert_eq!(app.board.tasks[0].steps.len(), 2);
+        assert_eq!(app.board.tasks[0].steps[0].detail, "原有说明");
+    }
+    #[test]
+    #[ignore = "requires isolated ANCHOR_DATA_DIR and CODEX_HOME"]
     fn capture_exit_protects_draft_and_window_close() {
         let root = std::path::PathBuf::from(std::env::var_os("ANCHOR_DATA_DIR").unwrap());
         assert!(!root.exists());
@@ -896,6 +1087,7 @@ mod tests {
         let mut app = Anchor::new();
         let ctx = Context::default();
         setup(&ctx);
+        ctx.style_mut(|style| style.animation_time = 0.);
         let frame = |app: &mut Anchor, events: Vec<eframe::egui::Event>| {
             ctx.run(
                 RawInput {
@@ -907,6 +1099,9 @@ mod tests {
             )
         };
         let click = |app: &mut Anchor, name: &str| {
+            for _ in 0..3 {
+                frame(app, vec![]);
+            }
             let output = frame(app, vec![]);
             let pos = output
                 .shapes
@@ -940,11 +1135,16 @@ mod tests {
         assert!(!app.capture.active());
         app.input = "需要保留的目标".into();
         app.prepare_capture();
-        app.capture.paste = "尚未添加的步骤".into();
+        app.capture.draft.as_mut().unwrap().steps[0].text = "尚未保存的步骤".into();
         click(&mut app, "返回首页");
         assert!(app.capture.confirm_leave);
         click(&mut app, "继续编辑");
-        assert!(!app.capture.confirm_leave && app.capture.paste.contains("尚未添加"));
+        assert!(
+            !app.capture.confirm_leave
+                && app.capture.draft.as_ref().unwrap().steps[0]
+                    .text
+                    .contains("尚未保存")
+        );
         click(&mut app, "返回首页");
         frame(
             &mut app,
@@ -957,6 +1157,16 @@ mod tests {
             }],
         );
         assert!(!app.capture.confirm_leave && app.capture.has_unsaved());
+        click(&mut app, "返回首页");
+        let output = click(&mut app, "放弃并返回");
+        assert!(!app.capture.active());
+        assert!(!output.viewport_output.values().any(|o| {
+            o.commands
+                .iter()
+                .any(|c| matches!(c, ViewportCommand::Close))
+        }));
+        app.input = "窗口关闭前的草稿".into();
+        app.prepare_capture();
         assert!(app.guard_window_close());
         let output = click(&mut app, "放弃并返回");
         assert!(output.viewport_output.values().any(|o| {
@@ -1020,8 +1230,15 @@ mod tests {
         }
     }
     #[test]
-    fn manual_paste_and_sort_preserve_steps() {
-        let mut steps = pasted_steps("1. 收集资料\n- 核对结果\n3、输出报告\n• 人工验收\n\n");
+    fn manual_sort_preserves_steps_and_details() {
+        let mut steps = ["收集资料", "核对结果", "输出报告", "人工验收"]
+            .into_iter()
+            .map(|text| Step {
+                text: text.into(),
+                detail: format!("说明 {text}"),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
         assert_eq!(
             steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
             ["收集资料", "核对结果", "输出报告", "人工验收"]
@@ -1033,6 +1250,37 @@ mod tests {
         );
         move_step(&mut steps, 99, 0);
         assert_eq!(steps.len(), 4);
+        assert_eq!(steps[1].detail, "说明 人工验收");
+        let original = vec![
+            Step::default(),
+            steps[0].clone(),
+            Step::default(),
+            steps[1].clone(),
+        ];
+        let mut revised = actual_steps(&original);
+        revised.insert(
+            1,
+            Step {
+                text: "审查插入".into(),
+                ..Default::default()
+            },
+        );
+        let merged = merge_review_steps(&original, &revised);
+        assert_eq!(actual_steps(&merged), revised);
+        assert_eq!(merged.iter().filter(|s| s.text.is_empty()).count(), 2);
+        let mut second = actual_steps(&merged);
+        second.insert(
+            2,
+            Step {
+                text: "第二条建议".into(),
+                ..Default::default()
+            },
+        );
+        let merged_again = merge_review_steps(&merged, &second);
+        assert_eq!(actual_steps(&merged_again), second);
+        assert_eq!(merged_again.iter().filter(|s| s.text.is_empty()).count(), 2);
+        assert!(!summary_is_stale(&actual_steps(&original), &original));
+        assert!(summary_is_stale(&actual_steps(&original), &merged));
     }
     #[test]
     #[ignore = "requires a fresh ANCHOR_DATA_DIR directly under target"]
@@ -1047,7 +1295,13 @@ mod tests {
         app.input = "手工目标".into();
         app.prepare_capture();
         let mut task = app.capture.draft.clone().unwrap();
-        task.steps = pasted_steps("1. 核对\n2. 交付");
+        task.steps = ["核对", "交付"]
+            .into_iter()
+            .map(|text| Step {
+                text: text.into(),
+                ..Default::default()
+            })
+            .collect();
         task.steps[0].detail = "原始说明".into();
         app.save_capture(task);
         let id = app.selected.unwrap();

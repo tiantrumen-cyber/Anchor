@@ -679,7 +679,7 @@ impl Workspace {
                                 .hint_text(
                                     RichText::new("补充进展、讨论下一步，或调整步骤…")
                                         .size(15.)
-                                        .color(MUTED),
+                                        .color(crate::theme::HINT),
                                 ),
                         )
                         .labelled_by(label.id);

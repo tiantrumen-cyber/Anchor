@@ -2,6 +2,8 @@
 use eframe::egui::*;
 pub const INK: Color32 = Color32::from_rgb(12, 36, 56);
 pub const MUTED: Color32 = Color32::from_rgb(72, 100, 122);
+/// Readable placeholder, visibly lighter than entered text on input surfaces.
+pub const HINT: Color32 = Color32::from_rgb(92, 112, 129);
 pub const LINE: Color32 = Color32::from_rgb(215, 231, 244);
 // Keep control outlines stronger than list dividers at every zoom level.
 pub const EDGE: Color32 = Color32::from_rgb(130, 169, 194);
@@ -228,5 +230,10 @@ mod tests {
                 assert!(ratio >= 4.5, "{foreground:?} on {surface:?}: {ratio}");
             }
         }
+        for surface in [WHITE, PALE] {
+            let ratio = (luminance(surface) + 0.05) / (luminance(HINT) + 0.05);
+            assert!(ratio >= 4.5, "placeholder contrast: {ratio}");
+        }
+        assert!(luminance(HINT) > luminance(INK));
     }
 }

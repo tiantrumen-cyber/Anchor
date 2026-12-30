@@ -342,14 +342,17 @@ impl Anchor {
         let label = dest.as_ref().map_or_else(
             || "自动识别".to_string(),
             |target| {
+                if target.server.is_empty() {
+                    return self
+                        .herdr
+                        .pane_label(&target.pane)
+                        .unwrap_or_else(|| format!("{} · 本机", target.pane));
+                }
                 self.remote
                     .hosts
                     .get(&target.server)
                     .and_then(|host| host.panes.iter().find(|pane| pane.id == target.pane))
-                    .map_or_else(
-                        || target.label(),
-                        |pane| format!("{} / {}", target.server, pane.name()),
-                    )
+                    .map_or_else(|| target.label(), |pane| pane.display_name(&target.server))
             },
         );
         let busy = t.execution.step().is_some();
@@ -468,21 +471,8 @@ impl Host {
                         "waiting" => "等待输入",
                         other => other,
                     };
-                    let name = if self
-                        .panes
-                        .iter()
-                        .filter(|p| p.name() == pane.name())
-                        .count()
-                        > 1
-                    {
-                        format!("{} ({})", pane.name(), pane.id)
-                    } else {
-                        pane.name().to_string()
-                    };
-                    let title = format!(
-                        "{}  /  {}    {}    {status}",
-                        pane.workspace, name, pane.agent
-                    );
+                    let title =
+                        format!("{}    {}    {status}", pane.display_name(alias), pane.agent);
                     let selected = dest.is_some_and(|d| d.server == alias && d.pane == pane.id);
                     if crate::theme::choice(ui, selected, title).clicked() && !selected {
                         return Some(Target {

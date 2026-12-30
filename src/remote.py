@@ -34,13 +34,30 @@ def herdr(*args):
             timer.cancel()
 
 
-def panes():
+def panes(with_names=False):
     data = herdr("pane", "list")
+    labels = {}
+    if with_names:
+        try:
+            tabs = json.loads(herdr("tab", "list"))["result"]["tabs"]
+            for tab in tabs:
+                key = (tab.get("workspace_id"), tab.get("tab_id"))
+                label = tab.get("label")
+                if all(isinstance(x, str) and x for x in key) and isinstance(label, str) and label.strip():
+                    if key in labels and labels[key] != label.strip():
+                        labels[key] = None
+                    else:
+                        labels[key] = label.strip()
+        except (AskError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            labels = {}
     result = []
     for pane in json.loads(data)["result"]["panes"]:
+        workspace = pane.get("workspace_id") or ""
+        tab_id = pane.get("tab_id") or ""
         result.append(dict(id=pane["pane_id"], agent=pane.get("agent") or "",
                            status=pane.get("agent_status") or "",
-                           workspace=pane.get("workspace_id") or "",
+                           workspace=workspace, tab_id=tab_id,
+                           label=labels.get((workspace, tab_id)) or "",
                            terminal_id=pane.get("terminal_id") or "",
                            title=pane.get("terminal_title_stripped") or pane.get("terminal_title") or ""))
     return result
@@ -171,7 +188,7 @@ def poll(home, req):
 def main(req):
     try:
         if req["op"] == "list":
-            value = panes()
+            value = panes(with_names=True)
         elif req["op"] in ("ask_send", "ask_read"):
             try:
                 value = ask_send(req) if req["op"] == "ask_send" else ask_read(req)

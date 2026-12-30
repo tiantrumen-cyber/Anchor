@@ -422,7 +422,7 @@ impl Review {
                     egui::TextEdit::multiline(&mut item.detail)
                         .desired_rows(2)
                         .desired_width(f32::INFINITY)
-                        .hint_text("说明（可修改）"),
+                        .hint_text(egui::RichText::new("说明（可修改）").color(crate::theme::HINT)),
                 );
                 ui.horizontal(|ui| {
                     if ui

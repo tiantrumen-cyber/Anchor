@@ -530,6 +530,17 @@ impl eframe::App for Anchor {
         let _ = fs::remove_file(file);
         let mut parts = cmd.split_whitespace();
         let Some(key) = parts.next() else { return };
+        if key == "wheel" {
+            if let Some(delta) = parts.next().and_then(|s| s.parse::<f32>().ok()) {
+                input.focused = true;
+                input.events.push(eframe::egui::Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(0., delta),
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            return;
+        }
         if let Some((w, h)) = match key {
             "compact-size" => Some((900., 616.)),
             "wide-size" => Some((1280., 800.)),
@@ -577,6 +588,15 @@ impl eframe::App for Anchor {
                         b.tasks[0].report_at = "整理完首轮数据即可汇报初步结果。".into();
                         self.commit(b);
                     }
+                    return;
+                }
+                "long-advice" => {
+                    self.finish_guide();
+                    let mut b = Board::seed();
+                    b.tasks[0].report_at = (0..60)
+                        .map(|i| format!("第{i}行：这是一段需要完整显示的中文建议。\n"))
+                        .collect();
+                    self.commit(b);
                     return;
                 }
                 "empty" => {

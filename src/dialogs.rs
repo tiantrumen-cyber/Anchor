@@ -152,7 +152,7 @@ fn single(ui: &mut Ui, name: &str, s: &mut String, hint: &str, password: bool) -
             TextEdit::singleline(s)
                 .password(password)
                 .margin(Margin::symmetric(12, 10))
-                .hint_text(RichText::new(hint).size(15.).color(MUTED)),
+                .hint_text(RichText::new(hint).size(15.).color(crate::theme::HINT)),
         )
         .labelled_by(label.id);
         #[cfg(test)]
@@ -179,7 +179,7 @@ fn multiline(ui: &mut Ui, s: &mut String, n: usize, hint: &str) {
         TextEdit::multiline(s)
             .margin(16)
             .desired_rows(n)
-            .hint_text(RichText::new(hint).size(15.).color(MUTED)),
+            .hint_text(RichText::new(hint).size(15.).color(crate::theme::HINT)),
     );
 }
 impl Anchor {
@@ -792,13 +792,13 @@ impl Anchor {
                         ui.checkbox(&mut s.done, "").on_hover_text("标记为已完成");
                         ui.add(
                             TextEdit::singleline(&mut s.text)
-                                .hint_text("检查项")
+                                .hint_text(RichText::new("检查项").color(crate::theme::HINT))
                                 .margin(Margin::symmetric(10, 8))
                                 .desired_width((ui.available_width() - 130.) * 0.41),
                         );
                         ui.add(
                             TextEdit::singleline(&mut s.detail)
-                                .hint_text("说明")
+                                .hint_text(RichText::new("说明").color(crate::theme::HINT))
                                 .margin(Margin::symmetric(10, 8))
                                 .desired_width((ui.available_width() - 118.).max(90.)),
                         );
@@ -825,7 +825,9 @@ impl Anchor {
                     ui.add(
                         TextEdit::singleline(s)
                             .margin(Margin::symmetric(10, 8))
-                            .hint_text("下一轮准备做什么？")
+                            .hint_text(
+                                RichText::new("下一轮准备做什么？").color(crate::theme::HINT),
+                            )
                             .desired_width((ui.available_width() - 118.).max(90.)),
                     );
                     if action(ui, "移除", Color32::TRANSPARENT, RUST) {

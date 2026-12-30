@@ -19,6 +19,8 @@ pub struct Pane {
     pub status: String,
     pub workspace: String,
     #[serde(default)]
+    pub label: String,
+    #[serde(default)]
     pub terminal_id: String,
     #[serde(default)]
     pub title: String,
@@ -26,8 +28,25 @@ pub struct Pane {
 
 impl Pane {
     pub fn name(&self) -> &str {
+        let label = self.label.trim();
+        if !label.is_empty() {
+            return label;
+        }
         let title = self.title.trim();
         if title.is_empty() { &self.id } else { title }
+    }
+    pub fn display_name(&self, alias: &str) -> String {
+        let location =
+            if self.workspace.is_empty() || self.id.starts_with(&format!("{}:", self.workspace)) {
+                format!("{alias} / {}", self.id)
+            } else {
+                format!("{alias} / {} / {}", self.workspace, self.id)
+            };
+        if self.name() == self.id {
+            format!("{} · {}", self.id, alias)
+        } else {
+            format!("{} · {location}", self.name())
+        }
     }
 }
 
@@ -344,6 +363,9 @@ mod tests {
                 .unwrap();
         assert_eq!(old.name(), "w2:p3");
         assert!(old.terminal_id.is_empty());
+        pane.label = " slave ".into();
+        assert_eq!(pane.name(), "slave");
+        assert_eq!(pane.display_name("server-a"), "slave · server-a / w2:p2");
     }
     #[test]
     fn ask_rejects_unavailable_panes_before_ssh() {
@@ -356,6 +378,45 @@ mod tests {
         pane.agent = "codex".into();
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(ask("unused", &pane, "询问", &cancel).is_err());
+    }
+    #[test]
+    #[ignore = "requires Python 3"]
+    fn helper_labels_match_workspace_and_fall_back() {
+        let mut command = if cfg!(windows) {
+            let mut c = Command::new("py");
+            c.arg("-3");
+            c
+        } else {
+            Command::new("python3")
+        };
+        let mut child = command.arg("-").stdin(Stdio::piped()).spawn().unwrap();
+        let test = r#"
+calls=[]
+def fake(*args):
+    calls.append(args)
+    if args == ('pane','list'):
+        return json.dumps({'result':{'panes':[{'pane_id':'p2','workspace_id':'w2','tab_id':'t1','terminal_title':'title2'}, {'pane_id':'p1','workspace_id':'w1','tab_id':'t1','terminal_title':'title1'}, {'pane_id':'p3','workspace_id':'w3','tab_id':'t1'}, {'pane_id':'p4','workspace_id':'w4','tab_id':'bad','terminal_title':'fallback'}]}}).encode()
+    if args == ('tab','list'):
+        return json.dumps({'result':{'tabs':[{'workspace_id':'w1','tab_id':'t1','label':'master'}, {'workspace_id':'w3','tab_id':'t1','label':'master'}, {'workspace_id':'w2','tab_id':'t1','label':'slave'}, {'workspace_id':'w2','tab_id':'bad','label':'wrong'}]}}).encode()
+    raise ValueError()
+herdr = fake
+rows=panes(True)
+assert [row['label'] for row in rows] == ['slave','master','master','']
+assert rows[3]['title'] == 'fallback' and calls.count(('tab','list')) == 1
+calls.clear(); panes(); assert ('tab','list') not in calls
+def broken(*args):
+    if args == ('tab','list'): raise AskError('old_version')
+    return fake(*args)
+herdr = broken
+assert [row['label'] for row in panes(True)] == ['', '', '', '']
+"#;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{HELPER}\n{test}").as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
     }
     #[test]
     fn aliases_and_runs_are_data() {

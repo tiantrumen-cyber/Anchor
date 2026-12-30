@@ -14,6 +14,12 @@ use std::{
 #[derive(Deserialize, Debug)]
 struct Pane {
     pane_id: String,
+    #[serde(default)]
+    workspace_id: String,
+    #[serde(default)]
+    tab_id: String,
+    #[serde(default)]
+    label: String,
     agent: Option<String>,
     agent_status: Option<String>,
     terminal_title_stripped: Option<String>,
@@ -30,15 +36,19 @@ impl Pane {
             None => "无状态",
         };
         redact(&format!(
-            "{}   ·   {}   ·   {}",
-            self.terminal_title_stripped
-                .as_deref()
+            "{}   ·   本机 / {}   ·   {}   ·   {}",
+            Some(self.label.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| self
-                    .terminal_title
+                    .terminal_title_stripped
                     .as_deref()
-                    .filter(|s| !s.trim().is_empty()))
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| self
+                        .terminal_title
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())))
                 .unwrap_or(&self.pane_id),
+            self.pane_id,
             self.agent.as_deref().unwrap_or("终端"),
             status
         ))
@@ -51,6 +61,40 @@ struct Listing {
 #[derive(Deserialize)]
 struct Inventory {
     panes: Vec<Pane>,
+}
+fn apply_tab_labels(panes: &mut [Pane], raw: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return;
+    };
+    let Some(tabs) = value["result"]["tabs"].as_array() else {
+        return;
+    };
+    let mut labels = std::collections::HashMap::new();
+    for tab in tabs {
+        let (Some(workspace), Some(id), Some(label)) = (
+            tab["workspace_id"].as_str(),
+            tab["tab_id"].as_str(),
+            tab["label"].as_str(),
+        ) else {
+            continue;
+        };
+        if workspace.is_empty() || id.is_empty() || label.trim().is_empty() {
+            continue;
+        }
+        labels
+            .entry((workspace, id))
+            .and_modify(|old: &mut Option<&str>| {
+                if *old != Some(label.trim()) {
+                    *old = None;
+                }
+            })
+            .or_insert(Some(label.trim()));
+    }
+    for pane in panes {
+        if let Some(Some(label)) = labels.get(&(pane.workspace_id.as_str(), pane.tab_id.as_str())) {
+            pane.label = (*label).into();
+        }
+    }
 }
 enum Reply {
     List(String, Vec<Pane>),
@@ -125,7 +169,10 @@ fn discover() -> ResultMsg {
     let listing: Listing = serde_json::from_str(&run(&["pane", "list"])?)
         .map_err(|_| "无法识别面板列表，请检查 Herdr 版本。")?;
     let version = server["version"].as_str().unwrap_or_default();
-    let panes = listing.result.panes;
+    let mut panes = listing.result.panes;
+    if let Ok(tabs) = run(&["tab", "list"]) {
+        apply_tab_labels(&mut panes, &tabs);
+    }
     Ok(Reply::List(
         format!(
             "Herdr {} 已连接，共 {} 个面板",
@@ -173,6 +220,12 @@ fn redact(text: &str) -> String {
 }
 
 impl HerdrState {
+    pub(crate) fn pane_label(&self, id: &str) -> Option<String> {
+        self.panes
+            .iter()
+            .find(|p| p.pane_id == id)
+            .map(|p| p.caption())
+    }
     fn start(&mut self, ui: &Ui, id: Option<String>) {
         if self.pending.is_some() {
             return;
@@ -384,6 +437,32 @@ mod tests {
             redact("中文\ntp-dummy\nsk-dummy\nAuthorization: Bearer dummy\nAPI_KEY=dummy\n完成");
         assert!(!clean.contains("dummy"));
         assert!(clean.starts_with("中文") && clean.ends_with("完成"));
+    }
+    #[test]
+    fn tab_names_are_joined_by_workspace_and_tab_not_position() {
+        let mut panes: Listing = serde_json::from_str(r#"{"result":{"panes":[{"pane_id":"w2:p1","workspace_id":"w2","tab_id":"t1","terminal_title":"旧标题"},{"pane_id":"w1:p1","workspace_id":"w1","tab_id":"t1"},{"pane_id":"w3:p1","workspace_id":"w3","tab_id":"t1"},{"pane_id":"w4:p1","workspace_id":"w4","tab_id":"missing","terminal_title":"回退标题"}]}}"#).unwrap();
+        apply_tab_labels(
+            &mut panes.result.panes,
+            r#"{"result":{"tabs":[{"workspace_id":"w1","tab_id":"t1","label":"主控"},{"workspace_id":"w3","tab_id":"t1","label":"主控"},{"workspace_id":"w2","tab_id":"t1","label":"开发"},{"workspace_id":"wrong","tab_id":"missing","label":"不能匹配"}]}}"#,
+        );
+        assert!(
+            panes.result.panes[0]
+                .caption()
+                .contains("开发   ·   本机 / w2:p1")
+        );
+        assert!(
+            panes.result.panes[1]
+                .caption()
+                .contains("主控   ·   本机 / w1:p1")
+        );
+        assert!(
+            panes.result.panes[2]
+                .caption()
+                .contains("主控   ·   本机 / w3:p1")
+        );
+        assert!(panes.result.panes[3].caption().contains("回退标题"));
+        apply_tab_labels(&mut panes.result.panes, "not-json");
+        assert_eq!(panes.result.panes[0].label, "开发");
     }
     #[test]
     #[ignore = "requires a running local Herdr server; reads metadata only"]

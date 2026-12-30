@@ -228,7 +228,10 @@ pub fn editor(ui: &mut egui::Ui, root: &Path, t: &Task) {
                 .add(
                     egui::TextEdit::multiline(&mut e.text)
                         .desired_width(f32::INFINITY)
-                        .hint_text("补充长期约束、已确认的结论或需要记住的细节"),
+                        .hint_text(
+                            egui::RichText::new("补充长期约束、已确认的结论或需要记住的细节")
+                                .color(crate::theme::HINT),
+                        ),
                 )
                 .changed()
             {

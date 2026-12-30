@@ -95,12 +95,12 @@ fn button(ui: &mut Ui, r: Rect, title: &str, bg: Color32, c: Color32) -> bool {
     );
     interact(ui, r, title, title, Sense::click()).clicked()
 }
-fn header(ui: &mut Ui, x: f32, end: f32, out: &mut Option<Action>) {
+fn header(ui: &mut Ui, x: f32, end: f32, y: f32, out: &mut Option<Action>) {
     let p = ui.painter().clone();
-    p.rect_filled(rect(x - 10., 24., end - x + 20., 56.), 28, WHITE);
-    p.rect_filled(rect(x - 3., 29., 156., 46.), 23, INK);
-    let brand = pos2(x + 18., 52.);
-    p.rect_filled(rect(x, 34., 36., 36.), 18, INK);
+    p.rect_filled(rect(x - 10., y + 24., end - x + 20., 56.), 28, WHITE);
+    p.rect_filled(rect(x - 3., y + 29., 156., 46.), 23, INK);
+    let brand = pos2(x + 18., y + 52.);
+    p.rect_filled(rect(x, y + 34., 36., 36.), 18, INK);
     p.circle_stroke(brand - vec2(0., 7.), 3., Stroke::new(2_f32, WHITE));
     line(&p, brand, &[(0., -4.), (0., 10.)], WHITE);
     line(&p, brand, &[(-6., -2.), (6., -2.)], WHITE);
@@ -118,7 +118,14 @@ fn header(ui: &mut Ui, x: f32, end: f32, out: &mut Option<Action>) {
         ],
         WHITE,
     );
-    label(&p, rect(x + 49., 30., 98., 44.), "Anchor", 23., WHITE, true);
+    label(
+        &p,
+        rect(x + 49., y + 30., 98., 44.),
+        "Anchor",
+        23.,
+        WHITE,
+        true,
+    );
     // Lay out from the right edge with identical 8-point gutters.
     let mut left = end - (116. + 104. + 86. + 84. + 3. * 8.);
     for (w, title, action) in [
@@ -127,9 +134,9 @@ fn header(ui: &mut Ui, x: f32, end: f32, out: &mut Option<Action>) {
         (86., "收工", Action::FinishDay),
         (84., "设置", Action::Settings),
     ] {
-        let r = rect(left, 30., w, 44.);
+        let r = rect(left, y + 30., w, 44.);
         left = r.right() + 8.;
-        let o = pos2(r.left() + 21., 52.);
+        let o = pos2(r.left() + 21., y + 52.);
         if title == "调整安排" {
             for (dy, sx) in [(-5., -2.), (5., 3.)] {
                 line(&p, o, &[(-8., dy), (8., dy)], MUTED);
@@ -173,38 +180,33 @@ fn header(ui: &mut Ui, x: f32, end: f32, out: &mut Option<Action>) {
         }
     }
 }
-fn dashboard_counts(board: &Board) -> (usize, usize, usize, usize) {
-    let active = board.tasks.iter().filter(|t| !t.done).count();
-    let completed = board.tasks.iter().filter(|t| t.done).count();
-    let steps = board
-        .tasks
-        .iter()
-        .filter(|t| !t.done)
-        .flat_map(|t| &t.steps);
-    let (mut done, mut total) = (0, 0);
-    for step in steps {
-        total += 1;
-        if step.done {
-            done += 1;
-        }
-    }
-    (active, completed, done, total)
-}
-fn step_progress_label(done: usize, total: usize) -> String {
-    format!("未完成工作步骤 {done} / {total}")
-}
-fn suggestion(ui: &mut Ui, x: f32, end: f32, advice: &str, board: &Board) {
+fn suggestion(ui: &mut Ui, x: f32, end: f32, y: f32, advice: &str, board: &Board) -> f32 {
     use chrono::Datelike;
     let p = ui.painter().clone();
     let empty = board.tasks.iter().all(|t| t.done);
-    crate::theme::atmos(&p, rect(x, 104., end - x, 96.));
-    let (active, completed, done, total) = dashboard_counts(board);
+    let text = if advice.trim().is_empty() {
+        if empty {
+            "粘贴收到的原话，或写下想推进的事。"
+        } else {
+            "选择一项工作，查看接下来要完成的步骤。"
+        }
+    } else {
+        advice
+    };
+    let galley = p.layout(
+        text.to_owned(),
+        font(15., false),
+        WHITE,
+        (end - x - 44.).max(120.),
+    );
+    let height = (58. + galley.size().y + 18.).max(96.);
+    crate::theme::atmos(&p, rect(x, y + 104., end - x, height));
     let day = chrono::Local::now().date_naive();
     let weekday =
         ["一", "二", "三", "四", "五", "六", "日"][day.weekday().num_days_from_monday() as usize];
     label(
         &p,
-        rect(x + 22., 111., end - x - 300., 40.),
+        rect(x + 22., y + 111., end - x - 250., 40.),
         if empty {
             "今天想做什么？"
         } else {
@@ -215,87 +217,29 @@ fn suggestion(ui: &mut Ui, x: f32, end: f32, advice: &str, board: &Board) {
         false,
     );
     p.text(
-        pos2(end - 22., 127.),
+        pos2(end - 22., y + 127.),
         Align2::RIGHT_CENTER,
         format!("{} 月 {} 日   星期{}", day.month(), day.day(), weekday),
         font(15., false),
         WHITE,
     );
-    label(
-        &p,
-        rect(end - 264., 145., 90., 20.),
-        "未完成",
-        13.,
-        WHITE,
-        false,
-    );
-    p.text(
-        pos2(end - 174., 155.),
-        Align2::RIGHT_CENTER,
-        active.to_string(),
-        FontId::new(24., FontFamily::Name("Display".into())),
-        WHITE,
-    );
-    label(
-        &p,
-        rect(end - 154., 145., 76., 20.),
-        "已完成",
-        13.,
-        WHITE,
-        false,
-    );
-    p.text(
-        pos2(end - 24., 155.),
-        Align2::RIGHT_CENTER,
-        completed.to_string(),
-        FontId::new(24., FontFamily::Name("Display".into())),
-        WHITE,
-    );
-    label(
-        &p,
-        rect(end - 264., 173., 168., 20.),
-        &step_progress_label(done, total),
-        13.,
-        WHITE,
-        false,
-    );
-    p.rect_filled(
-        rect(end - 90., 180., 66., 5.),
-        3,
-        Color32::from_white_alpha(70),
-    );
-    if total > 0 {
-        p.rect_filled(
-            rect(end - 90., 180., 66. * done as f32 / total as f32, 5.),
-            3,
-            WHITE,
-        );
-    }
-    let text = if advice.trim().is_empty() {
-        if empty {
-            "粘贴收到的原话，或写下想推进的事。"
-        } else {
-            "选择一项工作，查看接下来要完成的步骤。"
-        }
-    } else {
-        advice
-    };
-    let mut child = ui.new_child(
+    let mut text_ui = ui.new_child(
         UiBuilder::new()
-            .max_rect(rect(x + 22., 156., (end - x - 315.).max(140.), 46.))
-            .id_salt("suggestion"),
+            .max_rect(rect(
+                x + 22.,
+                y + 162.,
+                (end - x - 44.).max(120.),
+                galley.size().y,
+            ))
+            .id_salt("home-advice-text"),
     );
-    child.set_clip_rect(child.max_rect());
-    ScrollArea::vertical()
-        .id_salt(text)
-        .auto_shrink([false, false])
-        .show(&mut child, |ui| {
-            ui.add(
-                Label::new(RichText::new(text).size(15.).color(WHITE))
-                    .wrap()
-                    .selectable(true),
-            );
-        });
+    text_ui.set_clip_rect(ui.clip_rect());
+    text_ui.add(
+        Label::new(RichText::new(text).size(15.).color(WHITE))
+            .wrap()
+            .selectable(true),
+    );
+    height - 96.
 }
 
 /// Keep every row anchored to a work id and an original (unfiltered) step index.
@@ -303,6 +247,7 @@ fn handoffs(
     ui: &mut Ui,
     x: f32,
     end: f32,
+    offset: f32,
     items: &[&Task],
     offers: &[Candidate],
     scan: &Discovery,
@@ -313,7 +258,7 @@ fn handoffs(
         return 0.;
     }
     let count = offers.len();
-    let start = 212.;
+    let start = 212. + offset;
     let width = end - x;
     let p = ui.painter().clone();
     let collapsed_id = ui.id().with("handoffs-compact");
@@ -620,7 +565,9 @@ fn capture(
             .frame(false)
             .font(FontId::proportional(17.))
             .desired_width(f32::INFINITY)
-            .hint_text(RichText::new("例如，周五前整理测试结果，给出初步结论").color(MUTED)),
+            .hint_text(
+                RichText::new("例如，周五前整理测试结果，给出初步结论").color(crate::theme::HINT),
+            ),
     );
     if button(
         ui,
@@ -1021,145 +968,164 @@ pub fn home(
     CentralPanel::default()
         .frame(Frame::NONE.fill(CANVAS))
         .show(ctx, |ui| {
-            let w = ui.max_rect().width();
-            let x = ((w - 1080.) / 2.).max(20.);
-            let end = w - x;
-            let bottom = ui.max_rect().bottom() - 16.;
-            let items: Vec<_> = board.tasks.iter().filter(|t| !t.done).collect();
-            let current = items.iter().copied().find(|t| selected == Some(t.id));
-            let edge = if current.is_some() { end - 388. } else { end };
-            header(ui, x, end, &mut out);
-            suggestion(ui, x, end, advice, board);
-            let shift = if guide && offers.is_empty() && !configured {
-                0.
-            } else {
-                handoffs(ui, x, end, &items, offers, scan, configured, &mut out)
-            };
-            capture(
-                ui,
-                input,
-                shift,
-                x,
-                end,
-                guide && items.is_empty(),
-                &mut out,
-            );
-            if guide {
-                guide_row(
-                    ui,
-                    shift,
-                    x,
-                    end,
-                    items.is_empty(),
-                    current.is_some(),
-                    &mut out,
-                );
-            }
-            // 8 points above and below the guide button, 16 between capture and list otherwise.
-            let shift = if guide { shift + 16. } else { shift - 24. };
-            let p = ui.painter().clone();
-            label(
-                &p,
-                rect(x, 345. + shift, 150., 44.),
-                &format!("工作   {}", items.len()),
-                18.,
-                INK,
-                true,
-            );
-            let hint = if items.iter().filter(|t| t.today).count() > 4
-                || items
-                    .iter()
-                    .filter(|t| t.execution.step().is_some())
-                    .count()
-                    > 4
-            {
-                "并行工作超过 4 项，建议先收尾"
-            } else if items.is_empty() {
-                ""
-            } else {
-                "拖动排序   ·   选中后按 Alt + ↑ / ↓ 移动"
-            };
-            label(
-                &p,
-                rect(x + 104., 345. + shift, edge - x - 250., 44.),
-                hint,
-                14.,
-                MUTED,
-                false,
-            );
-            if button(
-                ui,
-                rect(edge - 136., 345. + shift, 136., 44.),
-                &format!("已完成   {}", board.tasks.len() - items.len()),
-                WHITE,
-                TEAL,
-            ) {
-                out = Some(Action::Done);
-            }
-            if items.is_empty() {
-                p.rect_filled(rect(x, TOP + shift + 16., edge - x, 220.), 24, WHITE);
-                let mut empty_ui = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(rect(x, (TOP + shift) + 52., edge - x, 200.))
-                        .id_salt("empty_work"),
-                );
-                empty_ui.vertical_centered(|ui| {
-                    ui.add_space(28.);
-                    if !configured && board.tasks.is_empty() {
-                        ui.label(
-                            RichText::new("想让 AI 帮你拆解第一件工作？")
+            let viewport_height = ui.available_height();
+            ScrollArea::vertical()
+                .id_salt("home-page")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let origin = ui.min_rect().top();
+                    let w = ui.max_rect().width();
+                    let x = ((w - 1080.) / 2.).max(20.);
+                    let end = w - x;
+                    let items: Vec<_> = board.tasks.iter().filter(|t| !t.done).collect();
+                    let current = items.iter().copied().find(|t| selected == Some(t.id));
+                    let edge = if current.is_some() { end - 388. } else { end };
+                    header(ui, x, end, origin, &mut out);
+                    let hero_extra = suggestion(ui, x, end, origin, advice, board);
+                    let base = origin + hero_extra;
+                    let shift = if guide && offers.is_empty() && !configured {
+                        base
+                    } else {
+                        base + handoffs(
+                            ui, x, end, base, &items, offers, scan, configured, &mut out,
+                        )
+                    };
+                    capture(
+                        ui,
+                        input,
+                        shift,
+                        x,
+                        end,
+                        guide && items.is_empty(),
+                        &mut out,
+                    );
+                    if guide {
+                        guide_row(
+                            ui,
+                            shift,
+                            x,
+                            end,
+                            items.is_empty(),
+                            current.is_some(),
+                            &mut out,
+                        );
+                    }
+                    // 8 points above and below the guide button, 16 between capture and list otherwise.
+                    let shift = if guide { shift + 16. } else { shift - 24. };
+                    let list_height = if items.is_empty() {
+                        240.
+                    } else {
+                        items.len() as f32 * ROW
+                    };
+                    let bottom = (origin + viewport_height - 16.).max(TOP + shift + list_height);
+                    ui.expand_to_include_rect(Rect::from_min_max(
+                        pos2(x, origin),
+                        pos2(end, bottom + 16.),
+                    ));
+                    let p = ui.painter().clone();
+                    label(
+                        &p,
+                        rect(x, 345. + shift, 150., 44.),
+                        &format!("工作   {}", items.len()),
+                        18.,
+                        INK,
+                        true,
+                    );
+                    let hint = if items.iter().filter(|t| t.today).count() > 4
+                        || items
+                            .iter()
+                            .filter(|t| t.execution.step().is_some())
+                            .count()
+                            > 4
+                    {
+                        "并行工作超过 4 项，建议先收尾"
+                    } else if items.is_empty() {
+                        ""
+                    } else {
+                        "拖动排序   ·   选中后按 Alt + ↑ / ↓ 移动"
+                    };
+                    label(
+                        &p,
+                        rect(x + 104., 345. + shift, edge - x - 250., 44.),
+                        hint,
+                        14.,
+                        MUTED,
+                        false,
+                    );
+                    if button(
+                        ui,
+                        rect(edge - 136., 345. + shift, 136., 44.),
+                        &format!("已完成   {}", board.tasks.len() - items.len()),
+                        WHITE,
+                        TEAL,
+                    ) {
+                        out = Some(Action::Done);
+                    }
+                    if items.is_empty() {
+                        p.rect_filled(rect(x, TOP + shift + 16., edge - x, 220.), 24, WHITE);
+                        let mut empty_ui = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(rect(x, (TOP + shift) + 52., edge - x, 200.))
+                                .id_salt("empty_work"),
+                        );
+                        empty_ui.vertical_centered(|ui| {
+                            ui.add_space(28.);
+                            if !configured && board.tasks.is_empty() {
+                                ui.label(
+                                    RichText::new("想让 AI 帮你拆解第一件工作？")
+                                        .font(font(18., true))
+                                        .color(INK),
+                                );
+                                ui.label(
+                                    RichText::new("先写目标和步骤；需要时再主动请求 AI 审查。")
+                                        .size(15.)
+                                        .color(MUTED),
+                                );
+                                ui.add_space(10.);
+                                if ui
+                                    .add_sized(
+                                        [140., 42.],
+                                        Button::new(RichText::new("连接模型").color(TEAL))
+                                            .fill(TINT)
+                                            .stroke(Stroke::new(1_f32, TEAL))
+                                            .corner_radius(21),
+                                    )
+                                    .clicked()
+                                {
+                                    out = Some(Action::Connect);
+                                }
+                                return;
+                            }
+                            ui.label(
+                                RichText::new(if board.tasks.is_empty() {
+                                    "还没有工作"
+                                } else {
+                                    "今天的工作已完成"
+                                })
                                 .font(font(18., true))
                                 .color(INK),
+                            );
+                            ui.add_space(6.);
+                            ui.label(
+                                RichText::new("点击工作查看步骤，拖动可以调整顺序。")
+                                    .size(15.)
+                                    .color(MUTED),
+                            );
+                        });
+                    } else {
+                        work_list(
+                            ui,
+                            &items,
+                            selected,
+                            status,
+                            rect(x, TOP + shift, edge - x, bottom - (TOP + shift)),
+                            &mut out,
                         );
-                        ui.label(
-                            RichText::new("先写目标和步骤；需要时再主动请求 AI 审查。")
-                                .size(15.)
-                                .color(MUTED),
-                        );
-                        ui.add_space(10.);
-                        if ui
-                            .add_sized(
-                                [140., 42.],
-                                Button::new(RichText::new("连接模型").color(TEAL))
-                                    .fill(TINT)
-                                    .stroke(Stroke::new(1_f32, TEAL))
-                                    .corner_radius(21),
-                            )
-                            .clicked()
-                        {
-                            out = Some(Action::Connect);
-                        }
-                        return;
                     }
-                    ui.label(
-                        RichText::new(if board.tasks.is_empty() {
-                            "还没有工作"
-                        } else {
-                            "今天的工作已完成"
-                        })
-                        .font(font(18., true))
-                        .color(INK),
-                    );
-                    ui.add_space(6.);
-                    ui.label(
-                        RichText::new("点击工作查看步骤，拖动可以调整顺序。")
-                            .size(15.)
-                            .color(MUTED),
-                    );
+                    if let Some(task) = current {
+                        preview(ui, shift, task, end, bottom, &mut out);
+                    }
                 });
-            } else {
-                work_list(
-                    ui,
-                    &items,
-                    selected,
-                    status,
-                    rect(x, TOP + shift, edge - x, bottom - (TOP + shift)),
-                    &mut out,
-                );
-            }
-            if let Some(task) = current {
-                preview(ui, shift, task, end, bottom, &mut out);
-            }
         });
     out
 }
@@ -1169,27 +1135,114 @@ mod tests {
     use super::*;
     use crate::model::Step;
     #[test]
-    fn dashboard_metrics_follow_real_work_and_steps() {
-        let mut board = Board::default();
-        board.tasks.push(Task {
-            steps: vec![
-                Step {
-                    done: true,
+    fn long_suggestion_wraps_and_page_scroll_reaches_actions() {
+        for size in [vec2(900., 616.), vec2(1280., 800.)] {
+            let ctx = Context::default();
+            crate::setup(&ctx);
+            let board = Board::default();
+            let mut input = String::new();
+            let advice = (0..300)
+                .map(|i| format!("第{i}项：这是一段需要完整显示的中文建议。"))
+                .collect::<String>();
+            let frame = |input: &mut String, events| {
+                ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        home(
+                            ctx,
+                            &board,
+                            input,
+                            None,
+                            false,
+                            false,
+                            &advice,
+                            &HashMap::new(),
+                            &[],
+                            &Discovery::default(),
+                        );
+                    },
+                )
+            };
+            let out = frame(&mut input, vec![]);
+            let advice_shape = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    epaint::Shape::Text(t) if t.galley.text() == advice => Some(t),
+                    _ => None,
+                })
+                .expect("the entire advice is laid out as one wrapped galley");
+            assert!(advice_shape.galley.size().y > size.y);
+            frame(
+                &mut input,
+                vec![
+                    Event::PointerMoved(pos2(size.x / 2., size.y / 2.)),
+                    Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: vec2(0., -5000.),
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..30 {
+                frame(&mut input, vec![]);
+            }
+            let out = frame(&mut input, vec![]);
+            let pos = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    epaint::Shape::Text(t)
+                        if t.galley.text() == "添加工作" && s.clip_rect.contains(t.pos) =>
+                    {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("page scroll should reveal the add action at {size:?}"));
+            frame(&mut input, vec![Event::PointerMoved(pos)]);
+            frame(
+                &mut input,
+                vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            let mut action = None;
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events: vec![Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    }],
                     ..Default::default()
                 },
-                Step::default(),
-            ],
-            ..Default::default()
-        });
-        board.tasks.push(Task {
-            done: true,
-            steps: vec![Step::default()],
-            ..Default::default()
-        });
-        assert_eq!(dashboard_counts(&board), (1, 1, 1, 2));
-        assert_eq!(step_progress_label(1, 2), "未完成工作步骤 1 / 2");
-        board.tasks[0].steps[1].done = true;
-        assert_eq!(dashboard_counts(&board), (1, 1, 2, 2));
+                |ctx| {
+                    action = home(
+                        ctx,
+                        &board,
+                        &mut input,
+                        None,
+                        false,
+                        false,
+                        &advice,
+                        &HashMap::new(),
+                        &[],
+                        &Discovery::default(),
+                    );
+                },
+            );
+            assert_eq!(action, Some(Action::Prepare));
+        }
     }
     struct Desk {
         ctx: Context,

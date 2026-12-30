@@ -1,5 +1,5 @@
 # Run in a dedicated process: powershell -NoProfile -File packaging/smoke.ps1 [-ExerciseFocus]
-param([string] $Binary, [switch] $ExerciseFocus, [switch] $Replay)
+param([string] $Binary, [switch] $ExerciseFocus, [switch] $Replay, [switch] $LongAdvice)
 $ErrorActionPreference = 'Stop'
 if (!$Binary) { $Binary = Join-Path $PSScriptRoot '..\target\release\Anchor.exe' }
 $Binary = (Resolve-Path -LiteralPath $Binary).Path
@@ -120,7 +120,7 @@ function Invoke-SmokePass([int]$Pass) {
         Start-Sleep -Milliseconds 1500
         if ($Replay) {
             $button = Save-ClientImage $h "home-$Pass"
-            if ($button.Width -le 45){throw 'Home did not render the add button'}
+            if ((!$LongAdvice -or $Pass -eq 1) -and $button.Width -le 45){throw 'Home did not render the add button'}
         } elseif ($Pass -eq 1) {
             # Keyboard navigation in the isolated release window only.
             foreach ($vk in 9,9,9,9,9,9,9,13) {
@@ -139,6 +139,33 @@ function Invoke-SmokePass([int]$Pass) {
                 Wait-Frame $h; Start-Sleep -Milliseconds 650
                 $button=Save-ClientImage $h $name
             }
+        }
+        if ($LongAdvice -and $Replay -and $Pass -eq 1) {
+            [IO.File]::WriteAllText("$work\next",'long-advice')
+            Move-Item -LiteralPath "$work\next" -Destination "$work\replay"
+            Wait-Frame $h
+            foreach ($size in 'compact','wide') {
+                [IO.File]::WriteAllText("$work\next","$size-size")
+                Move-Item -LiteralPath "$work\next" -Destination "$work\replay"
+                Wait-Frame $h; Start-Sleep -Milliseconds 650
+                [IO.File]::WriteAllText("$work\next",'600 300')
+                Move-Item -LiteralPath "$work\next" -Destination "$work\replay"
+                Wait-Frame $h
+                [IO.File]::WriteAllText("$work\next",'wheel 5000')
+                Move-Item -LiteralPath "$work\next" -Destination "$work\replay"
+                Wait-Frame $h; Start-Sleep -Milliseconds 800
+                $null=Save-ClientImage $h "long-$size-top"
+                [IO.File]::WriteAllText("$work\next",'600 300')
+                Move-Item -LiteralPath "$work\next" -Destination "$work\replay"
+                Wait-Frame $h
+                [IO.File]::WriteAllText("$work\next",'wheel -5000')
+                Move-Item -LiteralPath "$work\next" -Destination "$work\replay"
+                Wait-Frame $h; Start-Sleep -Milliseconds 1200
+                $add=Save-ClientImage $h "long-$size-bottom"
+                if ($add.Width -le 45) { throw "Long advice hid the add action at $size size" }
+            }
+            Invoke-ClientClick $h ($add.Left + [int]($add.Width/2)) ($add.Top + [int]($add.Height/2))
+            $null=Save-ClientImage $h 'long-add'
         }
         if ($ExerciseFocus -and $Pass -eq 1 -and $Replay) {
             # The task list is prioritised; expand optional AI handoffs before testing them.
