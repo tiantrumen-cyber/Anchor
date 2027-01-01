@@ -17,6 +17,14 @@ fn skill_path() -> Option<PathBuf> {
         .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().join(".codex")))
         .map(|d| d.join("skills/anchor-report"))
 }
+pub(crate) fn installed_script() -> Option<PathBuf> {
+    let root = skill_path()?;
+    script_at(&root)
+}
+fn script_at(root: &Path) -> Option<PathBuf> {
+    let script = root.join("scripts/report.py");
+    (root.join("SKILL.md").is_file() && script.is_file()).then_some(script)
+}
 fn install(root: &Path) -> Result<(), String> {
     if root.exists() {
         return Err("该目录已有 Skill，为保护本地修改，没有覆盖。".into());
@@ -237,20 +245,25 @@ impl Anchor {
         heading(ui, "本机 Codex");
         hint(
             ui,
-            "安装 Skill 或配置 MCP，任选一种。新开 Codex 会话后，粘贴工作页的步骤指令。",
+            "安装 Skill 或配置 MCP，任选一种。安装后新开 Codex 会话以加载 Skill；当前会话不会自动刷新，可按复制指令中的绝对路径直接调用脚本。",
         );
         ui.horizontal_wrapped(|ui|{
             if let Some(root)=if cfg!(test){Some(self.store.root().join("skills/anchor-report"))}else{skill_path()}{
-                let exists=root.join("SKILL.md").exists();
+                ui.label(format!("本机 Codex Skill 目录：{}", root.display()));
+                let exists=root.exists();
                 let changed=exists && (fs::read_to_string(root.join("scripts/report.py")).ok().as_deref()!=Some(SCRIPT)||fs::read_to_string(root.join("SKILL.md")).ok().as_deref()!=Some(SKILL));
                 if changed {
+                    hint(ui, "目录不完整或与内置版本不同。请先核对；更新会备份原目录。");
                     if primary(ui,"备份并更新 Codex Skill"){
                         s.msg=upgrade(&root).unwrap_or_else(|e|format!("更新失败 · {e}"));
                     }
                 }else if exists{
                     ui.label(RichText::new("Skill 已安装").size(15.).color(crate::theme::TEAL));
-                }else if primary(ui,"安装 Codex Skill"){
+                }else {
+                    hint(ui,"未安装 anchor-report。汇报目录存在不代表会话已接入。");
+                    if primary(ui,"安装 Codex Skill"){
                     s.msg=install(&root).map(|_|"安装成功。打开新 Codex 会话并粘贴步骤指令。".to_string()).unwrap_or_else(|e|format!("安装失败 · {e}"));
+                    }
                 }
             }else{hint(ui,"找不到 Codex 目录，请先配置 CODEX_HOME。");}
             if secondary(ui,"复制 MCP 配置"){
@@ -426,9 +439,14 @@ mod tests {
         let tmp =
             PathBuf::from("target").join(format!("qa-{}", chrono::Local::now().timestamp_micros()));
         let path = tmp.join("skills/anchor-report");
+        assert!(script_at(&path).is_none());
         install(&path).unwrap();
+        assert_eq!(script_at(&path), Some(path.join("scripts/report.py")));
         assert!(install(&path).is_err());
         assert!(path.join("scripts/report.py").is_file());
+        fs::remove_file(path.join("scripts/report.py")).unwrap();
+        assert!(script_at(&path).is_none());
+        assert!(install(&path).is_err());
         fs::write(path.join("SKILL.md"), "custom").unwrap();
         upgrade(&path).unwrap();
         assert_eq!(fs::read_to_string(path.join("SKILL.md")).unwrap(), SKILL);

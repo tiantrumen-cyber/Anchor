@@ -340,7 +340,7 @@ impl Discovery {
                 // A copied instruction reserves this step but does not mean anyone took it.
                 // Rebuild the row from the persisted run, even for model-only suggestions.
                 if let Some(i) = t.execution.step() {
-                    if !t.execution.waiting() {
+                    if !t.execution.waiting() || t.execution.is_manual() {
                         return None;
                     }
                     let step = t.steps.get(i)?;
@@ -531,6 +531,14 @@ mod tests {
         );
         assert!(!eligible(&b.tasks[0], Some(1)));
         assert!(b.tasks[0].execution.pending_prompt().is_none());
+        let mut manual = b.clone();
+        manual.tasks[0]
+            .execution
+            .record_manual("手工交付，等待核验")
+            .unwrap();
+        assert_eq!(d.list(&manual), rows[1..]);
+        manual.tasks[0].execution.clear_manual();
+        assert_eq!(d.list(&manual), rows);
         let mut wrong = started.clone();
         wrong.identity.as_mut().unwrap().thread = "another".into();
         assert!(!b.tasks[0].take_report("lab", &wrong));

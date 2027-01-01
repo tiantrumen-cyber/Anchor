@@ -163,8 +163,11 @@ pub(crate) struct Workspace {
     details: Option<Task>,
     finish: Option<String>,
     supplement: Option<String>,
+    manual_delivery: Option<String>,
     feedback: String,
     scroll_top: bool,
+    #[cfg(feature = "qa")]
+    qa_focus_input: bool,
 }
 
 fn provider(c: &Config) -> (String, String, String) {
@@ -172,6 +175,21 @@ fn provider(c: &Config) -> (String, String, String) {
 }
 
 impl Workspace {
+    #[cfg(feature = "qa")]
+    pub(crate) fn review_sample(
+        &mut self,
+        task: &Task,
+        config: &Config,
+        root: &std::path::Path,
+        global: &str,
+    ) {
+        *self = Self {
+            id: task.id,
+            qa_focus_input: true,
+            ..Default::default()
+        };
+        self.review.sample(task, config, root, global);
+    }
     fn send(&mut self, t: &Task, c: &Config, ctx: &Context, root: &std::path::Path) {
         if self.input.trim().is_empty() {
             self.feedback = "请先写下想讨论的内容。".into();
@@ -235,6 +253,8 @@ enum Change {
     Save(Task),
     Copy(usize, String),
     Accept,
+    ManualDelivery(String),
+    ClearManual,
     Disconnect,
     Complete(String),
 }
@@ -262,6 +282,14 @@ fn accept(t: &mut Task) -> Option<String> {
     .into();
     Some(record)
 }
+fn discard_manual(t: &mut Task) {
+    if t.execution.is_manual() {
+        if let Some(detail) = t.execution.review() {
+            t.context.push(("手工交付 · 未采纳".into(), detail));
+        }
+        t.execution.clear_manual();
+    }
+}
 pub(crate) fn instruction(
     t: &mut Task,
     index: usize,
@@ -280,6 +308,9 @@ pub(crate) fn instruction(
     {
         return Err("请先处理已关联的步骤。".into());
     }
+    if t.execution.is_manual() {
+        return Err("请先验收或不采纳手工录入，再要求补充。".into());
+    }
     let mut text = format!("{}\n{}", step.text, step.detail.trim_start_matches(AI));
     if !extra.trim().is_empty() {
         text.push_str(&format!("\n在原会话中补充以下内容：{}", extra.trim()));
@@ -296,8 +327,10 @@ pub(crate) fn instruction(
             dest.label()
         ))
     } else {
+        let script = crate::integrations::installed_script();
+        let fallback = script.map(|p| format!("本机 Skill 脚本绝对路径：\"{}\"。当前会话若未加载 Skill，可阅读同目录 SKILL.md 并用 Python 3 直接调用该脚本，仍须真实接手且严格按序汇报。", p.display())).unwrap_or_else(|| "本机未检测到完整的 anchor-report Skill；请在 Anchor 的 AI 动态 → 接入 Codex 中安装。".into());
         Ok(format!(
-            "{prompt}\n远程 Herdr 请用已部署的 $anchor-report，默认写入 ~/.anchor/reports。本机使用 Skill 时追加 --inbox \"{}\"。",
+            "{prompt}\n远程 Herdr 请用已部署的 $anchor-report，默认写入 ~/.anchor/reports。本机使用 Skill 时追加 --inbox \"{}\"。\n{fallback}",
             inbox.display()
         ))
     }
@@ -565,6 +598,21 @@ impl Anchor {
                         return;
                     }
                 }
+                Change::ManualDelivery(text) => {
+                    if t.execution
+                        .step()
+                        .and_then(|i| t.steps.get(i))
+                        .is_none_or(|step| step.done)
+                    {
+                        self.work.feedback = "关联步骤已变化，请重新核对。".into();
+                        return;
+                    }
+                    if let Err(e) = t.execution.record_manual(&text) {
+                        self.work.feedback = e.into();
+                        return;
+                    }
+                }
+                Change::ClearManual => discard_manual(t),
                 Change::Disconnect => t.execution.finish(),
                 Change::Complete(text) => {
                     if t.execution.step().is_some() || text.trim().is_empty() {
@@ -584,6 +632,7 @@ impl Anchor {
                 self.work.details = None;
                 self.work.finish = None;
                 self.work.supplement = None;
+                self.work.manual_delivery = None;
                 self.work.preview = None;
                 self.work.feedback.clear();
                 if let Some(text) = copy {
@@ -617,6 +666,11 @@ impl Workspace {
         ui.add_space(8.);
         let available = (ui.available_height() - 204.).max(92.);
         let mut focus_input = false;
+        #[cfg(feature = "qa")]
+        if self.qa_focus_input {
+            focus_input = true;
+            self.qa_focus_input = false;
+        }
         ScrollArea::vertical()
             .id_salt(("exchange", t.id))
             .max_height(available)
@@ -685,14 +739,6 @@ impl Workspace {
                         .labelled_by(label.id);
                     if focus_input {
                         input.request_focus();
-                    }
-                    if input.has_focus() {
-                        ui.painter().rect_stroke(
-                            input.rect.shrink(1.),
-                            6,
-                            Stroke::new(2_f32, TEAL),
-                            StrokeKind::Inside,
-                        );
                     }
                 });
         });
@@ -902,6 +948,12 @@ impl Workspace {
             }
             ui.label(RichText::new(t.execution.summary()).size(16.).color(INK));
             if t.execution.review().is_some() {
+                if t.execution.is_manual() {
+                    muted(
+                        ui,
+                        "来源：用户手工转录，尚未验收。迟到的真实回报会保留但不会覆盖手工证据；不采纳可恢复真实执行状态。请核对原始产物和证据。",
+                    );
+                }
                 if let Some(extra) = &mut self.supplement {
                     muted(
                         ui,
@@ -928,15 +980,47 @@ impl Workspace {
                         if primary(ui, "确认验收") {
                             *change = Some(Change::Accept)
                         }
-                        if secondary(ui, "要求补充") {
+                        if !t.execution.is_manual() && secondary(ui, "要求补充") {
                             self.supplement = Some(String::new());
                         }
                         if quiet(ui, "不采纳") {
-                            *change = Some(Change::Disconnect)
+                            *change = Some(if t.execution.is_manual() {
+                                Change::ClearManual
+                            } else {
+                                Change::Disconnect
+                            })
                         }
                     });
                 }
             } else {
+                if let Some(text) = &mut self.manual_delivery {
+                    muted(
+                        ui,
+                        "粘贴你提供的交付摘要和证据；标记为手工来源，不会自动验收或补造汇报。",
+                    );
+                    multi(ui, text, 3);
+                    let mut cancel = false;
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled_ui(!text.trim().is_empty(), |ui| primary(ui, "录入待验收"))
+                            .inner
+                        {
+                            *change = Some(Change::ManualDelivery(text.clone()));
+                        }
+                        if quiet(ui, "取消录入") {
+                            cancel = true;
+                        }
+                    });
+                    if cancel {
+                        self.manual_delivery = None;
+                    }
+                } else if secondary(ui, "手工录入交付与证据") {
+                    self.manual_delivery = Some(String::new());
+                }
+                muted(
+                    ui,
+                    "没有收到汇报？检查 Skill 安装及会话加载；已完成的工作可手工录入后另行验收。",
+                );
                 if quiet(ui, "解除关联") {
                     *change = Some(Change::Disconnect)
                 }
@@ -1260,6 +1344,65 @@ mod tests {
         assert_eq!(other.context.last().unwrap().0, "验收结论");
         assert!(other.context.last().unwrap().1.contains("已交付汇总表"));
         assert!(accept(&mut other).is_none());
+    }
+
+    #[test]
+    fn manual_delivery_survives_restart_and_late_reports_until_user_decides() {
+        let mut task = Board::seed().tasks.remove(0);
+        let prompt =
+            instruction(&mut task, 0, "", std::path::Path::new("fixture/updates")).unwrap();
+        let run = task.execution.run().to_owned();
+        assert!(prompt.contains("禁止补造历史回报"));
+        assert!(task.execution.record_manual("  ").is_err());
+        task.execution.record_manual("用户转述：未发现 anchor-report 或 MCP，没有发送报告；版本线索表存在，路径 fixture/version.xlsx，待核验。").unwrap();
+        assert_eq!(task.execution.sequence(), 0);
+        assert!(!task.steps[0].done);
+        let restored = serde_json::to_string(&task).unwrap();
+        task = serde_json::from_str(&restored).unwrap();
+        assert!(task.execution.review().unwrap().contains("用户手工转录"));
+        let mut early_discard = task.clone();
+        discard_manual(&mut early_discard);
+        let early_discard: Task =
+            serde_json::from_str(&serde_json::to_string(&early_discard).unwrap()).unwrap();
+        assert_eq!(early_discard.execution.status(), "已复制，待接入");
+        assert!(early_discard.context.last().unwrap().0.contains("未采纳"));
+        for (seq, phase) in [(1, "started"), (2, "progress"), (3, "finished")] {
+            let update = Update {
+                id: format!("{run}.{seq:010}.{phase}.{seq:032x}"),
+                task_id: task.id,
+                identity: None,
+                summary: format!("真实回报 {phase}"),
+                next: "核对证据".into(),
+                status: String::new(),
+            };
+            assert!(task.take_report("", &update));
+        }
+        assert!(task.execution.summary().contains("版本线索表"));
+        assert!(task.execution.summary().contains("真实回报 finished"));
+        let restored = serde_json::to_string(&task).unwrap();
+        let mut rejected: Task = serde_json::from_str(&restored).unwrap();
+        discard_manual(&mut rejected);
+        rejected = serde_json::from_str(&serde_json::to_string(&rejected).unwrap()).unwrap();
+        assert_eq!(rejected.execution.status(), "待我确认");
+        assert!(
+            rejected
+                .execution
+                .review()
+                .unwrap()
+                .contains("真实回报 finished")
+        );
+        assert!(!rejected.steps[0].done);
+        assert!(rejected.context.last().unwrap().1.contains("版本线索表"));
+        let mut accepted: Task = serde_json::from_str(&restored).unwrap();
+        let other_steps = accepted.steps[1..].to_vec();
+        assert!(accept(&mut accepted).unwrap().contains("用户手工转录"));
+        assert!(accepted.steps[0].done);
+        assert_eq!(&accepted.steps[1..], other_steps);
+        let reopened: Task =
+            serde_json::from_str(&serde_json::to_string(&accepted).unwrap()).unwrap();
+        assert!(reopened.steps[0].done);
+        assert!(reopened.execution.step().is_none());
+        assert!(reopened.context.last().unwrap().1.contains("版本线索表"));
     }
 
     fn simulate(w: &mut Workspace, t: &Task, c: &Config, answer: &str) {

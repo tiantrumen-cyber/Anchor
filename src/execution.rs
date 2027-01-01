@@ -26,6 +26,8 @@ pub struct Execution {
     // Exact clipboard text for retrying the same handoff until the first valid report.
     #[serde(skip_serializing_if = "String::is_empty")]
     pending_prompt: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    manual_delivery: String,
 }
 
 /// Reserve this namespace even for stale or malformed reports. Do not hand
@@ -53,7 +55,7 @@ impl Execution {
 使用 $anchor-report 或 MCP propose_progress 回报，任选一种。\
 绑定 task_id={task_id}，run_id={run_id}。仅在实际接手时发送 started，随后依次回报有实质变化的 progress、需要我处理的 blocked、最终交付的 finished。\
 seq 从 1 起，每次成功写入后加 1。每次附 summary 和 next，最终写清产物位置、证据、限制和待核对项，交付即停，由我验收。\
-没有回报工具时请直接说明，勿声称已接入。不要发送密钥或原始日志。\n\
+没有回报工具或写入失败时请直接说明并向用户提供交付摘要和证据，由用户在 Anchor 手工录入待验收；禁止补造历史回报或声称已发送。不要发送密钥或原始日志。\n\
 Skill 参数示例：--task {task_id} --run-id {run_id} --seq 1 --phase started --summary \"已接手本步骤\" --next \"核对输入材料\"\n\
 MCP 同名字段使用 task_id、run_id、seq、phase、summary、next。",
             step + 1
@@ -77,6 +79,23 @@ MCP 同名字段使用 task_id、run_id、seq、phase、summary、next。",
 
     pub fn waiting(&self) -> bool {
         self.seq == 0 && !self.run_id.is_empty()
+    }
+    pub fn record_manual(&mut self, text: &str) -> Result<(), &'static str> {
+        let text = text.trim();
+        if self.step().is_none() || self.review().is_some() {
+            return Err("当前执行已变化或已有待验收结果。");
+        }
+        if text.is_empty() || text.chars().count() > 8000 {
+            return Err("请填写不超过 8000 字的交付摘要和证据。");
+        }
+        self.manual_delivery = text.to_owned();
+        Ok(())
+    }
+    pub fn is_manual(&self) -> bool {
+        !self.manual_delivery.is_empty()
+    }
+    pub fn clear_manual(&mut self) {
+        self.manual_delivery.clear();
     }
     pub fn remember_prompt(&mut self, prompt: &str) {
         if self.waiting() {
@@ -170,6 +189,9 @@ MCP 同名字段使用 task_id、run_id、seq、phase、summary、next。",
     }
 
     pub fn status(&self) -> &str {
+        if self.is_manual() {
+            return "待我确认";
+        }
         match self.phase.as_str() {
             "finished" => "待我确认",
             "blocked" => "已阻塞",
@@ -189,12 +211,33 @@ MCP 同名字段使用 task_id、run_id、seq、phase、summary、next。",
     }
 
     pub fn review(&self) -> Option<String> {
-        (self.phase == "finished").then(|| self.detail.clone())
+        if self.is_manual() {
+            Some(format!(
+                "用户手工转录的交付与证据（未经自动验证）：\n{}",
+                self.manual_delivery
+            ))
+        } else {
+            (self.phase == "finished").then(|| self.detail.clone())
+        }
+    }
+    pub fn real_finished(&self) -> bool {
+        self.phase == "finished"
     }
 
     pub fn summary(&self) -> String {
         if self.run_id.is_empty() {
             return String::new();
+        }
+        if self.is_manual() {
+            let manual = self.review().unwrap_or_default();
+            return if self.seq > 0 {
+                format!(
+                    "{manual}\n\n另收到真实会话回报（保留供核对）：\n{}",
+                    self.detail
+                )
+            } else {
+                manual
+            };
         }
         if self.seq == 0 {
             return "尚未收到开始回报，请自行将指令发给目标会话。".into();

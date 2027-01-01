@@ -46,7 +46,7 @@ impl Task {
     }
 
     pub fn wants_remote(&self, server: &str) -> bool {
-        if self.done || self.execution.run().is_empty() || self.execution.review().is_some() {
+        if self.done || self.execution.run().is_empty() || self.execution.real_finished() {
             return false;
         }
         if !self.execution.waiting() {
@@ -103,6 +103,8 @@ mod tests {
             ..Default::default()
         };
         t.execution.start(0, 15, "响应时间", "整理已有结果");
+        t.execution.record_manual("用户提供的待验收证据").unwrap();
+        let mut t: Task = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
         let report = |t: &Task, n, phase: &str, pane: &str, thread: &str| Update {
             id: format!("{}.{n:010}.{phase}.{:032x}", t.execution.run(), n),
             task_id: t.id,
@@ -121,10 +123,15 @@ mod tests {
         assert!(!t.take_report("", &start));
         assert!(!t.take_report("gpu", &report(&t, 1, "started", "w2:p4", "A")));
         assert!(t.take_report("gpu", &start));
+        assert!(t.execution.summary().contains("用户提供的待验收证据"));
+        assert!(t.wants_remote("gpu"));
         let mut t: Task = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
         assert!(!t.take_report("gpu", &report(&t, 2, "finished", "w2:p3", "B")));
         let finish = report(&t, 2, "finished", "w2:p3", "A");
         assert!(t.take_report("gpu", &finish));
+        assert!(t.execution.summary().contains("用户提供的待验收证据"));
+        t.execution.clear_manual();
+        assert!(t.execution.review().unwrap().contains("首轮已测"));
         assert!(!t.wants_remote("gpu") && !t.done);
         t.execution.start(0, 15, "响应时间", "补充");
         assert!(!t.take_report("gpu", &start));

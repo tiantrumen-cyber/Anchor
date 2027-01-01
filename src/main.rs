@@ -605,6 +605,31 @@ impl eframe::App for Anchor {
                 }
                 "sidebar" => Action::Select(1),
                 "work" => Action::Expand(1),
+                "review-demo" => {
+                    self.finish_guide();
+                    let mut b = Board::seed();
+                    b.tasks[0].steps = vec![
+                        Step {
+                            text: "整理首轮响应时间测试结果并核对版本线索表".into(),
+                            detail: "保留证据来源、未覆盖范围和待确认项。".into(),
+                            ..Default::default()
+                        },
+                        Step {
+                            text: "输出交付摘要并等待用户验收".into(),
+                            ..Default::default()
+                        },
+                    ];
+                    self.commit(b);
+                    let task = self.board.tasks[0].clone();
+                    self.act(Action::Expand(task.id));
+                    self.work.review_sample(
+                        &task,
+                        &self.config,
+                        self.store.root(),
+                        &self.board.memory,
+                    );
+                    return;
+                }
                 "delete" => Action::Delete(1),
                 "toggle" => Action::Toggle(1, 0),
                 "move" => Action::Move(1, 2),

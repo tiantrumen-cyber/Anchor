@@ -203,12 +203,12 @@ impl Anchor {
                         let phase = u.id.split('.').nth(2).unwrap_or("");
                         if matches!(phase, "progress" | "blocked" | "finished") {
                             t.context.push((
-                                format!("执行进展 · {}", t.execution.status()),
+                                format!("执行进展 · {phase}"),
                                 format!("{}\n下一步：{}", u.summary.trim(), u.next.trim()),
                             ));
                         }
                     } else if !t.execution.run().is_empty()
-                        && t.execution.review().is_none()
+                        && !t.execution.real_finished()
                         && u.id.split('.').next() == Some(t.execution.run())
                         && u.id
                             .split('.')

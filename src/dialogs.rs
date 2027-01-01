@@ -123,6 +123,7 @@ fn input(ui: &mut Ui, edit: TextEdit<'_>) -> Response {
             v.extreme_bg_color = WHITE;
             v.widgets.inactive.bg_stroke = Stroke::new(1_f32, crate::theme::EDGE);
             v.widgets.hovered.bg_stroke = Stroke::new(1_f32, MUTED);
+            v.widgets.active.bg_stroke = Stroke::new(1.7_f32, TEAL);
             v.widgets.inactive.corner_radius = 16.into();
             v.widgets.hovered.corner_radius = 16.into();
             v.widgets.active.corner_radius = 16.into();
@@ -134,7 +135,9 @@ fn input(ui: &mut Ui, edit: TextEdit<'_>) -> Response {
             )
         })
         .inner;
-    focus_ring(ui, &response);
+    if response.gained_focus() && !ui.clip_rect().contains_rect(response.rect) {
+        response.scroll_to_me(Some(Align::Center));
+    }
     response
 }
 fn single(ui: &mut Ui, name: &str, s: &mut String, hint: &str, password: bool) -> Response {
